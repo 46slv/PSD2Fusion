@@ -14,3 +14,4 @@ packages = ["psd2fusion"]
 
 [project.scripts]
 psd2fusion = "psd2fusion.cli:main"
+psd2fusion-practical = "psd2fusion.practical:main"
