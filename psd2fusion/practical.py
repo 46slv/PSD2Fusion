@@ -16,7 +16,7 @@ from .assets import _raw_by_id,_children,_paste_clipped
 from . import fusion_comp as f
 from .manifest import write_manifest
 
-VERSION='0.3.0-practical-flat'
+VERSION='0.5.0-practical-bbox'
 NATIVE_BITMAP_SETTINGS={'verified':True,'reg':'BitmapMask','image_input':'Image','channel_input':'Channel','alpha_value':'Alpha','output':'Mask'}
 EXTRA_MODES={'Darken':'Darken','Lighten':'Lighten','Linear Burn':'LinearBurn','Soft Light':'Soft Light','Hard Light':'Hard Light','Color Burn':'Color Burn','Color Dodge':'Color Dodge','Hard Mix':'HardMix','Subtract':'Difference','Divide':'Normal'}
 # Native IDs originally enumerated by PSD2Fusion; new IDs are candidates until
@@ -33,6 +33,11 @@ def sha(p):
 
 def write_json(p,obj):
     p=Path(p);t=p.with_suffix(p.suffix+'.tmp');t.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf8');t.replace(p)
+
+def _still_name(role, layer_id):
+    # Resolve can detect a frame number even when digits are followed by
+    # letters. Encode hexadecimal IDs as letters only, preserving uniqueness.
+    return role+'-'+layer_id.translate(str.maketrans('0123456789abcdef','abcdefghijklmnop'))+'-still.png'
 
 
 def preflight(doc,psd):
@@ -69,7 +74,7 @@ def preflight(doc,psd):
     return raw,mask_info
 
 
-def materialize(doc,raw,mask_info,out):
+def materialize(doc,raw,mask_info,out,graph_style='strict'):
     assets={};mask_paths={};ad=out/'assets';ad.mkdir(exist_ok=True)
     # Retain hidden pixel derivatives too; hidden layers are disconnected in
     # the composition and have a visibility marker in the manifest.
@@ -77,15 +82,45 @@ def materialize(doc,raw,mask_info,out):
         r=raw[node.id]
         if not node.is_group:
             im=r.topil()
-            canvas=Image.new('RGBA',(doc.width,doc.height))
             if im is None:
                 if r.has_pixels() or node.bbox[2]>node.bbox[0] or node.bbox[3]>node.bbox[1]:raise ValueError('non-empty layer raster cache unavailable: '+node.id)
                 node.warnings.append('Empty PSD pixel layer: transparent editable placeholder')
-            else:_paste_clipped(canvas,im.convert('RGBA'),node.bbox[0],node.bbox[1])
-            p=ad/('layer-'+node.id+'.png');canvas.save(p,compress_level=3)
+            if graph_style=='clean':
+                x0,y0=node.bbox[:2]
+                if im is not None:
+                    im=im.convert('RGBA');extent=im.getchannel('A').getbbox()
+                    if extent:
+                        left=max(0,x0+extent[0]);top=max(0,y0+extent[1]);right=min(doc.width,x0+extent[2]);bottom=min(doc.height,y0+extent[3])
+                    else:left=top=right=bottom=0
+                else:left=top=right=bottom=0
+                if right>left and bottom>top:
+                    canvas=im.crop((left-x0,top-y0,right-x0,bottom-y0))
+                else:
+                    canvas=Image.new('RGBA',(1,1));left=top=0;right=bottom=1
+                # Resolve MediaIn renders very small PNGs (e.g. 10x8) black;
+                # pad right/bottom transparently to a safe 16x16 minimum and
+                # expand asset_bbox to the padded extent so Center placement
+                # (computed from asset_bbox) keeps pixels exactly aligned.
+                # Pad only by an even amount per axis: changing width/height
+                # parity shifts Fusion Center mapping by half a pixel
+                # (verified on device: 13x11 padded to 16x16 lost 1px on the
+                # right/bottom edges, padded to 17x17 it is exact).
+                def _pad_target(n):
+                    t=max(16,n)
+                    return t+1 if (t-n)%2 else t
+                if canvas.size[0]<16 or canvas.size[1]<16:
+                    padded=Image.new('RGBA',(_pad_target(canvas.size[0]),_pad_target(canvas.size[1])))
+                    padded.paste(canvas,(0,0));canvas=padded
+                node.asset_bbox=(left,top,left+canvas.size[0],top+canvas.size[1])
+            else:
+                canvas=Image.new('RGBA',(doc.width,doc.height))
+                if im is not None:_paste_clipped(canvas,im.convert('RGBA'),node.bbox[0],node.bbox[1])
+                node.asset_bbox=None
+            # Avoid digit runs, which Resolve can interpret as frame numbers.
+            p=ad/_still_name('layer',node.id);canvas.save(p,compress_level=3)
             node.asset_id=node.id;node.asset_path=p.relative_to(out).as_posix();
             if node.kind!='pixel':node.decision='selectively-baked';node.warnings.append('Only the stored raster cache is editable in Fusion, not the original object/text')
-            assets[node.id]={'path':node.asset_path,'sha256':sha(p),'bbox':list(node.bbox),'size':[doc.width,doc.height],'visible':node.effective_visible,'decision':node.decision}
+            assets[node.id]={'path':node.asset_path,'sha256':sha(p),'bbox':list(node.bbox),'asset_bbox':list(node.asset_bbox) if node.asset_bbox else [0,0,doc.width,doc.height],'size':list(canvas.size),'visible':node.effective_visible,'decision':node.decision}
         if node.id in mask_info and not mask_info[node.id]['disabled']:
             info=mask_info[node.id];canvas=Image.new('L',(doc.width,doc.height),255)
             if info.get('pixel'):
@@ -98,7 +133,7 @@ def materialize(doc,raw,mask_info,out):
                 pixels=draw_vector_mask(r);vector=Image.fromarray(np.uint8(np.clip(pixels[:,:,0],0,1)*255))
                 if r.vector_mask.inverted:vector=ImageOps.invert(vector)
                 canvas=ImageChops.multiply(canvas,vector)
-            rgba=Image.new('RGBA',canvas.size,(0,0,0,0));rgba.putalpha(canvas);p=ad/('mask-'+node.id+'.png');rgba.save(p,compress_level=3);mask_paths[node.id]=p.relative_to(out).as_posix()
+            rgba=Image.new('RGBA',canvas.size,(0,0,0,0));rgba.putalpha(canvas);p=ad/_still_name('mask',node.id);rgba.save(p,compress_level=3);mask_paths[node.id]=p.relative_to(out).as_posix()
             assets['mask:'+node.id]={'path':mask_paths[node.id],'sha256':sha(p),'bbox':info.get('bbox',[0,0,doc.width,doc.height]),'size':[doc.width,doc.height],'decision':'pixel/vector raster matte, native editable Merge In'}
     return assets,mask_paths
 
@@ -107,8 +142,21 @@ class PracticalCompiler(f._Compiler):
     def __init__(self,doc,output,style,mask_paths,mask_settings=None):
         super().__init__(doc,str(output),'strict');self.style=style;self.mask_paths=mask_paths;self.mask_settings=dict(NATIVE_BITMAP_SETTINGS if mask_settings is None else mask_settings);self.layout_scopes={};self._scope_refs=[];self.clip_recipes=[];self.hidden_detached=[];self.pass_reconstruct=set()
     def name(self,role,layer_id):
-        layer=self.lookup.get(layer_id);label=unicodedata.normalize('NFKD',layer.name if layer else '').encode('ascii','ignore').decode();label=re.sub('[^A-Za-z0-9]+','_',label).strip('_')[:24]
-        return super().name(role+('_'+label if label else ''),layer_id)
+        layer=self.lookup.get(layer_id);label=unicodedata.normalize('NFKD',layer.name if layer else '').encode('ascii','ignore').decode();label=re.sub('[^A-Za-z0-9]+','_',label).strip('_')[:16]
+        # Keep IDs stable and readable without embedding opaque PSD hashes.
+        if not hasattr(self,'_layer_numbers'):
+            self._layer_numbers={item.id:i for i,item in enumerate(walk_layers(self.doc.children),1)}
+        number=self._layer_numbers.get(layer_id,0)
+        if role.startswith('Loader'):prefix='L'
+        elif role.startswith('Merge'):prefix='M'
+        elif role.startswith('Folder_'):prefix='Folder'
+        else:prefix=re.sub('[^A-Za-z0-9]+','',role)[:32] or 'Node'
+        base=f'{prefix}{number:02d}'+('_'+label if label else '')
+        candidate=base;suffix=2
+        while candidate in self.used_names:
+            candidate=f'{base}_{suffix}';suffix+=1
+        self.used_names.add(candidate);self.node_count+=1
+        return candidate
     def position(self,row=0,depth=0):
         # Every nested GroupOperator has its own viewport; preserve outer flow
         # position and never offset by thousands of internal node positions.
@@ -142,6 +190,12 @@ class PracticalCompiler(f._Compiler):
             effective_opacity *= layer.fill_opacity
         if layer.id in self.pass_reconstruct:effective_opacity=1
         output=super().merge_item(backdrop, result, layer, depth, scope, comment_prefix, effective_opacity, mode, backdrop_consumer)
+        for index in range(len(self._current_tools)-1,-1,-1):
+            node=self._current_tools[index]
+            if node.startswith(output.name+' = Merge {'):
+                comment=f._quote(comment_prefix+': '+layer.name)
+                self._current_tools[index]=node.replace(comment,f._quote(comment_prefix+': '+layer.name+'; PSD path: '+self._path(layer)),1)
+                break
         if selected_mode in ('Subtract','Divide'):
             for index in range(len(self._current_tools)-1,-1,-1):
                 node=self._current_tools[index]
@@ -250,29 +304,36 @@ class PracticalCompiler(f._Compiler):
         at,xy=self._new('ApplyClipBaseMatte'+scope,base,3,depth);self._emit(f._channel_boolean_attach_alpha(at,current,fixed,'PSD clipping output: apply shared original base alpha exactly once',*xy));pm,xy=self._new('ClipOutput'+scope,base,2,depth);self._emit(f._alpha_multiply(pm,f._Source(at),'Apply base matte; preserve original base coverage',*xy));self.clip_recipes.append({'base':base.id,'mask':fixed.name,'members':count,'recipe':self.style+' native straight clip stack with shared base alpha'});return f._ItemResult(f._Source(pm),base_result.matte)
 
 
-def verified_existing(out,source_sha,style):
+def verified_existing(out,source_sha,style,graph_style='clean'):
     mp=out/'manifest.json'
     if not mp.is_file() or (out/'.incomplete').exists():return False
-    m=json.loads(mp.read_text(encoding='utf8'));a=m['artifacts'];return m.get('source_sha256')==source_sha and m.get('practical_style')==style and m.get('practical_version')==VERSION and (out/a['composition']).is_file() and sha(out/a['composition'])==m.get('composition_sha256') and all((out/v['path']).is_file() and sha(out/v['path'])==v['sha256'] for v in a['assets'].values())
+    m=json.loads(mp.read_text(encoding='utf8'));a=m['artifacts'];return m.get('source_sha256')==source_sha and m.get('practical_style')==style and m.get('graph_style')==graph_style and m.get('practical_version')==VERSION and (out/a['composition']).is_file() and sha(out/a['composition'])==m.get('composition_sha256') and all((out/v['path']).is_file() and sha(out/v['path'])==v['sha256'] for v in a['assets'].values())
 
 
-def convert(src,outroot,style='mask',mask_settings=None,compare_legacy=False):
+def convert(src,outroot,style='mask',mask_settings=None,compare_legacy=False,graph_style='clean'):
+    if graph_style not in ('clean','strict'):raise ValueError('graph_style must be clean or strict')
     src=Path(src).resolve(strict=True);outroot=Path(outroot).resolve();source_sha=sha(src);out=outroot/(src.stem+'-'+source_sha[:10]);
     if out.exists():
-        if verified_existing(out,source_sha,style):return {'status':'reused','output':str(out),'source_sha256':source_sha}
+        if verified_existing(out,source_sha,style,graph_style):return {'status':'reused','output':str(out),'source_sha256':source_sha}
         raise FileExistsError('Existing output is incomplete or different; choose a new output folder: '+str(out))
-    doc=parse_psd(str(src));psd=PSDImage.open(src);raw,mask_info=preflight(doc,psd);out.mkdir(parents=True,exist_ok=False);(out/'.incomplete').write_text('Incomplete until manifest and asset hashes verify',encoding='utf8');t=time.monotonic();assets,mask_paths=materialize(doc,raw,mask_info,out);compiler=PracticalCompiler(doc,out/'PSD2Fusion.comp',style,mask_paths,mask_settings);graph=compiler.compile();graph['clipping_recipe']='shared base alpha native clip stack '+style
+    if graph_style=='clean' and compare_legacy:raise ValueError('compare_legacy requires graph_style=strict so the reference uses full-canvas assets')
+    doc=parse_psd(str(src));psd=PSDImage.open(src);raw,mask_info=preflight(doc,psd);out.mkdir(parents=True,exist_ok=False);(out/'.incomplete').write_text('Incomplete until manifest and asset hashes verify',encoding='utf8');t=time.monotonic();assets,mask_paths=materialize(doc,raw,mask_info,out,graph_style)
+    if graph_style=='clean':
+        from .clean_graph import CleanCompiler
+        compiler=CleanCompiler(doc,out/'PSD2Fusion.comp',mask_paths,mask_settings)
+    else:compiler=PracticalCompiler(doc,out/'PSD2Fusion.comp',style,mask_paths,mask_settings)
+    graph=compiler.compile();graph['clipping_recipe']='native MultiMerge and Merge In' if graph_style=='clean' else 'shared base alpha native clip stack '+style
     # A private secondary reference graph uses exact same layer assets; no
     # duplicate extraction or flatten. It is never the user's primary file.
     if compare_legacy:
         oracle=PracticalCompiler(doc,out/'LegacyReference.comp','legacy',mask_paths);graph['legacy_reference']=oracle.compile()
-    m=doc.to_dict();m.update({'practical_version':VERSION,'practical_style':style,'native_mode_candidates':sorted(SUPPORTED),'graph':graph,'clip_recipes':compiler.clip_recipes,'native_mode_ids':{m:EXTRA_MODES.get(m,f.FUSION_BLEND_IDS.get(m)) for m in sorted(SUPPORTED)},'hidden_detached':compiler.hidden_detached,'pixel_masks':mask_info,'artifacts':{'composition':'PSD2Fusion.comp','assets':assets},'composition_sha256':sha(out/'PSD2Fusion.comp'),'conversion_sec':time.monotonic()-t,'warnings':['Layer assets are raster pixels, not Photoshop vector/text edit state.','Subtract and Divide are labelled approximations.','Native render quality must be independently checked.']});write_json(out/'manifest.json',m);(out/'.incomplete').unlink();assert verified_existing(out,source_sha,style);return {'status':'converted','output':str(out),'graph':graph,'seconds':m['conversion_sec'],'source_sha256':source_sha}
+    m=doc.to_dict();m.update({'practical_version':VERSION,'practical_style':style,'graph_style':graph_style,'native_mode_candidates':sorted(SUPPORTED),'graph':graph,'clip_recipes':compiler.clip_recipes,'native_mode_ids':{m:EXTRA_MODES.get(m,f.FUSION_BLEND_IDS.get(m)) for m in sorted(SUPPORTED)},'hidden_detached':compiler.hidden_detached,'pixel_masks':mask_info,'artifacts':{'composition':'PSD2Fusion.comp','assets':assets},'composition_sha256':sha(out/'PSD2Fusion.comp'),'conversion_sec':time.monotonic()-t,'warnings':['Layer assets are raster pixels, not Photoshop vector/text edit state.','Subtract and Divide are labelled approximations.','Native render quality must be independently checked.']});write_json(out/'manifest.json',m);(out/'.incomplete').unlink();assert verified_existing(out,source_sha,style,graph_style);return {'status':'converted','output':str(out),'graph':graph,'seconds':m['conversion_sec'],'source_sha256':source_sha}
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description='PSD→Fusion native editable conversion / batch');p.add_argument('source');p.add_argument('-o','--output',required=True);p.add_argument('--style',choices=['compact','legacy','mask'],default='mask');p.add_argument('--mask-settings');p.add_argument('--compare-legacy',action='store_true');a=p.parse_args(argv);source=Path(a.source).resolve(strict=True);out=Path(a.output).resolve();paths=[source] if source.is_file() else sorted(p for p in source.rglob('*') if p.is_file() and p.suffix.lower()=='.psd' and p.resolve().is_relative_to(source));settings=json.loads(Path(a.mask_settings).read_text(encoding='utf8')) if a.mask_settings else None;fail=0
+    p=argparse.ArgumentParser(description='PSD→Fusion native editable conversion / batch');p.add_argument('source');p.add_argument('-o','--output',required=True);p.add_argument('--style',choices=['compact','legacy','mask'],default='mask');p.add_argument('--graph-style',choices=['clean','strict'],default='clean');p.add_argument('--mask-settings');p.add_argument('--compare-legacy',action='store_true');a=p.parse_args(argv);source=Path(a.source).resolve(strict=True);out=Path(a.output).resolve();paths=[source] if source.is_file() else sorted(p for p in source.rglob('*') if p.is_file() and p.suffix.lower()=='.psd' and p.resolve().is_relative_to(source));settings=json.loads(Path(a.mask_settings).read_text(encoding='utf8')) if a.mask_settings else None;fail=0
     for src in paths:
-        try:print(json.dumps(convert(src,out,a.style,settings,a.compare_legacy),ensure_ascii=False),flush=True)
+        try:print(json.dumps(convert(src,out,a.style,settings,a.compare_legacy,a.graph_style),ensure_ascii=False),flush=True)
         except Exception as exc:fail+=1;print(json.dumps({'status':'error','source':src.name,'error':str(exc)},ensure_ascii=False),flush=True)
     return 2 if fail or not paths else 0
 if __name__=='__main__':raise SystemExit(main())

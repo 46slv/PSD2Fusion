@@ -4,9 +4,9 @@
 -- repository; the installer replaces the three tokens below with the local
 -- repository, Python, and bridge paths.
 
-local PSD2FUSION_REPO = [[E:\CodexCache\Temp\psd2fusion-complete-20261231\candidate-repo]]
+local PSD2FUSION_REPO = [[D:\Projects\PSD2Fusion-Practical-Native-v021\repo]]
 local PSD2FUSION_PYTHON = [[D:\Projects\PSD2Fusion-Practical-Native-v021\venv\Scripts\python.exe]]
-local PSD2FUSION_BRIDGE = [[E:\CodexCache\Temp\psd2fusion-complete-20261231\candidate-repo\scripts\resolve\psd2fusion_bridge.py]]
+local PSD2FUSION_BRIDGE = [[D:\Projects\PSD2Fusion-Practical-Native-v021\repo\scripts\resolve\psd2fusion_bridge.py]]
 
 AUTOMATION_MODE = false
 AUTOMATION_STATUS_FILE = nil

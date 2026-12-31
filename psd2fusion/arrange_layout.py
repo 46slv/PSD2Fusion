@@ -3,7 +3,7 @@
 
 Uses the user's ResolveNodeKit group-local semantic planner for the canvas
 backbone, then packs collapsed PSD layer/matte branches into compact lanes.
-Never executes Lua or edits Fusion processing data.
+Folder Underlays may be resized or removed; Fusion processing data is retained.
 """
 from __future__ import annotations
 import argparse, collections, dataclasses, hashlib, json, re
@@ -13,7 +13,7 @@ try:
 except ImportError:
     from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
 
-VERSION='psd-layout-native-2'
+VERSION='psd-layout-native-3'
 UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
 UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
 NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -234,17 +234,65 @@ def _layout_scope(nodes,scope,names):
     raw={n:(round(55+px*110,3),round(16.17+py*33,3)) for n,(px,py) in positions.items()}
     return raw,spine,edges,cross
 
+def _arrange_underlays(src):
+    """Reduce nested generated folder backdrops to separated top-level boxes.
+
+    Processing nodes and their connections remain byte-for-byte unchanged.
+    Folder ancestry is taken from the compiler's PSD path comments.
+    """
+    pairs=_brace_pairs(src);items=[]
+    pat=re.compile(r'^\t\t([A-Za-z_]\w*)\s*=\s*Underlay\s*\{',re.M)
+    for match in pat.finditer(src):
+        end=pairs[match.end()-1]+1
+        if src[end:end+1]==',':end+=1
+        if src[end:end+1]=='\n':end+=1
+        block=src[match.start():end]
+        comment=re.search(r'Comments\s*=\s*Input\s*\{\s*Value\s*=\s*("(?:\\.|[^"\\])*")',block)
+        shape=re.search(r'(Pos\s*=\s*\{\s*)('+NUMBER+r')\s*,\s*('+NUMBER+r')(\s*\}\s*,\s*Size\s*=\s*\{\s*)('+NUMBER+r')\s*,\s*('+NUMBER+r')(\s*\})',block)
+        if not comment or not shape:raise ValueError('Unrecognized folder Underlay '+match.group(1))
+        note=json.loads(comment.group(1));prefix='PSD folder: '
+        if not note.startswith(prefix):raise ValueError('Underlay lacks PSD folder path: '+match.group(1))
+        path=note[len(prefix):].split(';',1)[0];x,y,w,h=map(float,(shape.group(2),shape.group(3),shape.group(5),shape.group(6)))
+        items.append({'path':path,'span':(match.start(),end),'block':block,'shape':shape,'left':x-w/2,'right':x+w/2,'y':y,'h':h})
+    if not items:raise ValueError('No recognized top-level Underlays')
+    paths=[v['path'] for v in items]
+    for item in items:item['keep']=not any(item['path'].startswith(p+'/') for p in paths if p!=item['path'])
+    top=sorted((v for v in items if v['keep']),key=lambda v:v['left'])
+    for first,second in zip(top,top[1:]):
+        overlap=first['right']-second['left']
+        if overlap>=0:
+            if overlap>120:raise ValueError('Folder Underlays overlap beyond available padding')
+            border=(first['right']+second['left'])/2;first['right']=border-1;second['left']=border+1
+    replacements=[]
+    for item in items:
+        if not item['keep']:new=''
+        else:
+            block=item['block'];shape=item['shape'];left=item['left'];right=item['right']
+            if right<=left:raise ValueError('Invalid Underlay width')
+            new=block[:shape.start()]+shape.group(1)+f'{(left+right)/2:.3f}, {item["y"]:.3f}'+shape.group(4)+f'{right-left:.3f}, {item["h"]:.3f}'+shape.group(7)+block[shape.end():]
+        replacements.append((item['span'],new))
+    out=src
+    for (a,b),new in sorted(replacements,reverse=True):out=out[:a]+new+out[b:]
+    def strip_underlays(text):
+        braces=_brace_pairs(text);spans=[]
+        for match in pat.finditer(text):
+            end=braces[match.end()-1]+1
+            if text[end:end+1]==',':end+=1
+            if text[end:end+1]=='\n':end+=1
+            spans.append((match.start(),end))
+        for a,b in reversed(spans):text=text[:a]+text[b:]
+        return text
+    unchanged=strip_underlays(src)
+    if strip_underlays(out)!=unchanged:raise ValueError('Non-Underlay content was altered')
+    count=len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*\{',out,re.M))
+    count+=4*len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*Custom\s*\{',out,re.M))
+    return out,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'changed_positions':0,'removed_nested_underlays':len(items)-len(top),'scopes':[],'non_position_sha256':hashlib.sha256(unchanged.encode('utf8')).hexdigest(),'position_only':out==src}
+
 def arrange_text(src):
     # Folder underlays are sized against compiler positions. Moving children
     # without moving and resizing their enclosing underlay would mislead users.
     if re.search(r'^\s*[A-Za-z_]\w*\s*=\s*Underlay\s*\{',src,re.M):
-        count=len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*\{',src,re.M))
-        if not count:raise ValueError('No top-level tools in flat composition')
-        # Fusion instantiates four default LUTBezier modifiers per Custom
-        # tool when pasted, and GetToolList(false) includes those modifiers.
-        # The launcher checks the live count before accepting the insertion.
-        count+=4*len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*Custom\s*\{',src,re.M))
-        return src,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'changed_positions':0,'scopes':[],'non_position_sha256':hashlib.sha256(src.encode('utf8')).hexdigest(),'position_only':True}
+        return _arrange_underlays(src)
     nodes,scopes=parse(src);raw={};metrics=[]
     for scope,names in scopes.items():
         coords,spine,edges,cross=_layout_scope(nodes,scope,names);raw.update(coords)

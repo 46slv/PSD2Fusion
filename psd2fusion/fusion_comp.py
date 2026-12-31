@@ -120,18 +120,19 @@ def _simple_tool(
     return "\n".join(lines)
 
 
-def _background(name: str, width: int, height: int, comment: str, x: float, y: float) -> str:
+def _background(name: str, width: int, height: int, comment: str, x: float, y: float, depth: Optional[int] = None) -> str:
     return _simple_tool(
         name,
         "Background",
-        [
+        ([
             _input_value("Width", str(int(width))),
             _input_value("Height", str(int(height))),
+        ] + ([_input_value("Depth", str(depth))] if depth is not None else []) + [
             _input_value("TopLeftRed", "0"),
             _input_value("TopLeftGreen", "0"),
             _input_value("TopLeftBlue", "0"),
             _input_value("TopLeftAlpha", "0"),
-        ],
+        ]),
         comment,
         x,
         y,
@@ -210,6 +211,7 @@ def _merge(
     operator: Optional[str] = None,
     process_alpha: Optional[bool] = None,
     effect_mask: Optional[_Source] = None,
+    center: Optional[Tuple[float, float]] = None,
 ) -> str:
     inputs: List[str] = []
     if background is not None:
@@ -218,6 +220,8 @@ def _merge(
         inputs.append(_input_connection("Foreground", foreground))
     if effect_mask is not None:
         inputs.append(_input_connection("EffectMask", effect_mask))
+    if center is not None:
+        inputs.append(_input_value("Center", "{ %.12f, %.12f }" % center))
     inputs.append(
         "ApplyMode = Input { Value = FuID { %s }, }," % _quote(mode_id)
     )
@@ -510,6 +514,9 @@ class _Compiler:
         self._x += 180.0
         return (self._x + depth * 40.0, float(row) * 110.0)
 
+    def background(self, name: str, width: int, height: int, comment: str, x: float, y: float) -> str:
+        return _background(name, width, height, comment, x, y)
+
     def _mode_id(self, mode: str) -> str:
         record = capability_for_blend(mode)
         if record.status == "rejected":
@@ -665,7 +672,7 @@ class _Compiler:
         self._current_tools = inner_tools
         bx, by = self.position(0, depth + 1)
         inner_tools.append(
-            _background(
+            self.background(
                 inner_bg_name,
                 self.doc.width,
                 self.doc.height,
@@ -1446,7 +1453,7 @@ class _Compiler:
         root_bg = self.name("Background", self.doc.source_sha256)
         self._root_background_name = root_bg
         root_tools: List[str] = [
-            _background(
+            self.background(
                 root_bg,
                 self.doc.width,
                 self.doc.height,

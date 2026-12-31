@@ -38,6 +38,7 @@ class SemanticLayer:
     blend: str = "Normal"
     asset_id: Optional[str] = None
     asset_path: Optional[str] = None
+    asset_bbox: Optional[BBox] = None
     decision: str = "native"
     warnings: List[str] = field(default_factory=list)
     unsupported: List[str] = field(default_factory=list)

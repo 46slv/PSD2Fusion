@@ -25,7 +25,7 @@ class NormalFillCandidateTest(unittest.TestCase):
             layer=psd.create_pixel_layer(Image.new('RGB',(8,8),'red'),name='fill')
             layer.opacity=128; layer.fill_opacity=64; path=root/'fill.psd'; psd.save(path)
             result=convert(path,root/'out'); graph=(Path(result['output'])/'PSD2Fusion.comp').read_text(encoding='utf8')
-            self.assertIn('Blend = Input { Value = %.6f, },' % (128/255*64/255),graph)
+            self.assertIn('["Layer1.Blend"] = Input { Value = %.6f, },' % (128/255*64/255),graph)
 
     def test_vector_mask_rasterization(self):
         from psd_tools.constants import Tag

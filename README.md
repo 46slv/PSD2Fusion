@@ -35,6 +35,23 @@ Output contains `PSD2Fusion.comp`, full-canvas RGBA derivatives under `assets/`,
 
 FIRST_USABLE output is not automatically Fusion pixel parity. The historical boundary is documented in `ARCHITECTURE.md`; the active parity contract is `.control/CURRENT_GOAL.md`.
 
+## Practical native graph
+
+The Resolve menu uses the practical converter, whose default `clean` graph uses
+MultiMerge for editable layers and one Underlay per top-level folder. Loader
+comments and the manifest preserve PSD names and paths. To convert directly,
+or to request the older strict graph explicitly, run:
+
+```powershell
+python -m psd2fusion.practical path\to\art.psd -o path\to\output
+python -m psd2fusion.practical path\to\art.psd -o path\to\strict-output --graph-style strict
+```
+
+Use a different output folder for each graph style. Clean mode uses native
+Fusion blend modes and retains the existing labelled Subtract/Divide
+approximations; pixel equivalence to Photoshop depends on the source and has
+not been established for all blend modes, masks and clipping combinations.
+
 ## DaVinci Resolve launcher
 
 Install the per-user Resolve/Fusion menu launcher:
