@@ -68,6 +68,11 @@ class CleanGraphTests(unittest.TestCase):
         boxes=sorted(_read_underlays(arranged),key=lambda x:x["left"])
         self.assertEqual(len(boxes),2)
         self.assertLess(boxes[0]["right"],boxes[1]["left"])
+        for b in boxes:
+            members=[n for n in nodes.values() if b["left"] <= n.old[0] <= b["right"]]
+            self.assertTrue(members)
+            self.assertTrue(all(b["y"] <= n.old[1] <= b["y"]+b["h"] for n in members))
+
         with tempfile.TemporaryDirectory() as tmp:
             source=Path(tmp)/"input.comp"; source.write_bytes(graph.encode("utf8"))
             old=source.with_name("input-arranged.comp"); old.write_bytes(b"previous layout")

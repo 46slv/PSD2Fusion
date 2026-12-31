@@ -13,7 +13,7 @@ try:
 except ImportError:
     from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
 
-VERSION='psd-layout-native-5'
+VERSION='psd-layout-native-6'
 UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
 UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
 NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -297,6 +297,8 @@ def _arrange_underlays(src):
     return out,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'changed_positions':0,'removed_nested_underlays':len(items)-len(top),'scopes':[],'non_position_sha256':hashlib.sha256(unchanged.encode('utf8')).hexdigest(),'position_only':out==src}
 
 def _pack_folder_segments(nodes,names,coords,items):
+    # UnderlayInfo.Pos is center X and top Y, not center Y (verified host
+    # FlowView.GetPos versus the saved ViewInfo).
     # Clean compiler's top-level Underlays are generated from the original
     # node bounds. Preserve that membership, but use the semantic planner
     # positions within each independent horizontal region.
@@ -304,7 +306,7 @@ def _pack_folder_segments(nodes,names,coords,items):
     for name in names:
         x,y=nodes[name].old
         hits=[i for i,v in enumerate(items) if v['left']<=x<=v['right'] and
-              v['y']-v['h']/2<=y<=v['y']+v['h']/2]
+              v['y']<=y<=v['y']+v['h']]
         if len(hits)>1:raise ValueError('Ambiguous clean folder member '+name)
         if hits:membership[name]=hits[0]
     groups=collections.defaultdict(list)
@@ -363,7 +365,7 @@ def arrange_text(src):
             coords,boxes=_pack_folder_segments(nodes,names,coords,items)
             for i,item in enumerate(items):
                 l,r,t,b=boxes[i];shape=item['shape'];offset=item['span'][0]
-                new=shape.group(1)+f'{(l+r)/2:.3f}, {(t+b)/2:.3f}'+shape.group(4)+f'{r-l:.3f}, {b-t:.3f}'+shape.group(7)
+                new=shape.group(1)+f'{(l+r)/2:.3f}, {t:.3f}'+shape.group(4)+f'{r-l:.3f}, {b-t:.3f}'+shape.group(7)
                 annotations.append(((offset+shape.start(),offset+shape.end()),new))
         if clean_annotations and scope is None:
             labels={}

@@ -161,10 +161,10 @@ class CleanCompiler(PracticalCompiler):
         if not boxes:return
         left=min(p[0] for p in boxes)-60;right=max(p[0] for p in boxes)+60
         top=min(p[1] for p in boxes)-60;bottom=max(p[1] for p in boxes)+60
-        center=((left+right)/2,(top+bottom)/2)
+        center=((left+right)/2,top)
         if center in boxes:right+=0.002
         name=self.name('Folder',layer.id)
-        self._emit('%s = Underlay {\n\tColors = { TileColor = { R = 0.22, G = 0.35, B = 0.45 }, },\n\tInputs = { Comments = Input { Value = %s, }, },\n\tViewInfo = UnderlayInfo { Pos = { %.3f, %.3f }, Size = { %.3f, %.3f } },\n},' % (name,f._quote('PSD folder: '+self._path(layer)),(left+right)/2,(top+bottom)/2,right-left,bottom-top))
+        self._emit('%s = Underlay {\n\tColors = { TileColor = { R = 0.22, G = 0.35, B = 0.45 }, },\n\tInputs = { Comments = Input { Value = %s, }, },\n\tViewInfo = UnderlayInfo { Pos = { %.3f, %.3f }, Size = { %.3f, %.3f } },\n},' % (name,f._quote('PSD folder: '+self._path(layer)),(left+right)/2,top,right-left,bottom-top))
         self.group_count+=1
         key=id(self._current_tools);self.layout_scopes[key]+=150
 

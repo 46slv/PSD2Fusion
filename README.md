@@ -93,3 +93,10 @@ Then run Workspace > Scripts > Comp > PSD2Fusion from Resolve's Fusion page. Int
   renders. The restored hidden output and enabled clipping reference were
   pixel-identical. This addresses the visibility/output contract, not full
   Photoshop/Clip Studio parity or editable native GroupOperator hierarchy.
+
+### 0.5.3 folder annotation correction
+
+Resolve's saved UnderlayInfo position is center X and **top Y**. The compiler
+and native layout now use that host convention. Verified every intended
+processing node lies within its saved folder rectangle after actual Resolve
+import; unchanged native 5K output (bitwise RGB match to 0.5.2).

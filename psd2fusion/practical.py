@@ -16,7 +16,7 @@ from .assets import _raw_by_id,_children,_paste_clipped
 from . import fusion_comp as f
 from .manifest import write_manifest
 
-VERSION='0.5.2-practical-bbox'
+VERSION='0.5.3-practical-bbox'
 NATIVE_BITMAP_SETTINGS={'verified':True,'reg':'BitmapMask','image_input':'Image','channel_input':'Channel','alpha_value':'Alpha','output':'Mask'}
 EXTRA_MODES={'Darken':'Darken','Lighten':'Lighten','Linear Burn':'LinearBurn','Soft Light':'Soft Light','Hard Light':'Hard Light','Color Burn':'Color Burn','Color Dodge':'Color Dodge','Hard Mix':'HardMix','Subtract':'Difference','Divide':'Normal'}
 # Native IDs originally enumerated by PSD2Fusion; new IDs are candidates until
@@ -258,7 +258,7 @@ class PracticalCompiler(f._Compiler):
         under=self.name('Folder_'+re.sub('[^A-Za-z0-9]+','_',layer.name).strip('_')[:20],layer.id)
         note='PSD folder: '+self._path(layer)
         if layer.pass_through and not native_pass:note+='; backdrop-preserving toggle boundary (Custom + Merge)'
-        self._emit('%s = Underlay {\n\tColors = { TileColor = { R = 0.22, G = 0.35, B = 0.45 }, },\n\tInputs = { Comments = Input { Value = %s, }, },\n\tViewInfo = UnderlayInfo { Pos = { %.3f, %.3f }, Size = { %.3f, %.3f } },\n},' % (under,f._quote(note),(left+right)/2,(top+bottom)/2,right-left,bottom-top))
+        self._emit('%s = Underlay {\n\tColors = { TileColor = { R = 0.22, G = 0.35, B = 0.45 }, },\n\tInputs = { Comments = Input { Value = %s, }, },\n\tViewInfo = UnderlayInfo { Pos = { %.3f, %.3f }, Size = { %.3f, %.3f } },\n},' % (under,f._quote(note),(left+right)/2,top,right-left,bottom-top))
         self.group_count+=1
         return result
     def sequence(self,items,backdrop,depth,scope):
