@@ -531,8 +531,13 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
             end
             if flow:SetPos(existing_zero, x, y) == false then error("Index 0 position rejected.") end
             local nx,ny = flow:GetPos(existing_zero)
-            if type(nx) ~= "number" or type(ny) ~= "number" or math.abs(nx-x)>1.35 or math.abs(ny-y)>0.02 then
-                error("Index 0 position readback differs.")
+            -- FlowView.GetPos reports grid units. A reused native MediaOut
+            -- snaps to the nearest host row (WS measured 0.585 -> 1.009),
+            -- whereas the pasted section Merge rail keeps fractional rows.
+            -- Half a row plus a small host rounding allowance is a valid
+            -- position readback; connection and original-tool guards remain.
+            if type(nx) ~= "number" or type(ny) ~= "number" or math.abs(nx-x)>1.35 or math.abs(ny-y)>0.55 then
+                error("Index 0 position readback differs: expected="..tostring(x)..","..tostring(y).." actual="..tostring(nx)..","..tostring(ny))
             end
             if added_output.Delete == nil or added_output:Delete() == false then error("Redundant output removal refused.") end
             after, after_error = snapshot_tools(target_comp)

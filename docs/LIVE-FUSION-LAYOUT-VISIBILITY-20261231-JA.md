@@ -67,3 +67,16 @@ source assets are unchanged. Re-import a PSD to generate the expanded-frame
 layout. For an older narrow group in Arrange Nodes, native Fusion does not
 permit live frame resize through the tested position API; use the explicit
 layout-only arranged `.comp` copy (the active original remains unchanged).
+
+### Native MediaOut row snapping (SHIRO-WS)
+
+The Windows host can snap a reused unconnected Index 0 MediaOut independently
+of the fractional pasted Merge rail. A synthetic four-group nested fixture
+measured `FlowView.GetPos` y expected 0.585, actual 1.009 (0.424 grid units).
+The previous 0.02-row check rejected a correct connection and rolled back.
+Accept at most 0.55 rows of readback difference (half native grid plus rounding
+allowance); retain the connection, identity, and rollback guards. This changes
+only the launcher guard, not the PSD compiler, graph layout or rendering.
+The same fixture then imported as 49 tools/4 groups/5 scopes with no overlaps;
+the installed Arrange Nodes repaired a deliberately introduced overlap (11
+moves, processing digest identical), and the 96x96 render completed.
