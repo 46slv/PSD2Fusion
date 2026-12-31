@@ -92,7 +92,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         rec = convert_arranged(psd, output)
         d = Path(rec["output"])
         relinked_path = relink(d)
-        receipt = arrange_file(relinked_path, d / (relinked_path.stem + "-arranged.comp"))
+        receipt = arrange_file(relinked_path, d / (relinked_path.stem + "-arranged.comp"), version_fallback=True)
         arranged_comp = receipt["output"]
         nodes = int(receipt["nodes"])
         status = rec.get("status", "converted")

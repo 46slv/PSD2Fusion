@@ -12,7 +12,7 @@ def convert_arranged(source,output,style='mask',mask_settings=None,compare_legac
     relinked=d/'PSD2Fusion-relinked.comp'
     src=relinked if relinked.is_file() else d/'PSD2Fusion.comp'
     target=src.with_name(src.stem+'-arranged.comp')
-    receipt=arrange_file(src,target)
+    receipt=arrange_file(src,target,version_fallback=True)
     rec['arranged_comp']=receipt['output'];rec['layout_position_only']=receipt['position_only']
     return rec
 

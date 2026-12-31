@@ -13,7 +13,7 @@ try:
 except ImportError:
     from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
 
-VERSION='psd-layout-native-3'
+VERSION='psd-layout-native-4'
 UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
 UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
 NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -52,6 +52,8 @@ def parse(s):
         pat=re.compile(r'^'+re.escape(toolindent)+r'([A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.]*)\s*\{',re.M)
         for m in pat.finditer(s,a+1,b):
             n,reg=m.group(1),m.group(2);start=m.end()-1;end=pairs[start];inner=toolindent+'\t'
+            # Folder annotations are not processing nodes or canvas edges.
+            if reg=='Underlay':continue
             if n in nodes:raise ValueError('Duplicate tool '+n)
             pm=re.compile(r'^'+re.escape(inner)+r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',re.M)
             ps=list(pm.finditer(s,start,end))
@@ -82,7 +84,7 @@ def parse(s):
 def _edge_kind(pin):
     p=pin.lower()
     if p=='background':return 'background'
-    if p=='foreground':return 'foreground'
+    if p=='foreground' or re.fullmatch(r'layer\d+\.foreground',p):return 'foreground'
     if 'mask' in p or 'matte' in p:return 'mask'
     return 'other'
 
@@ -160,7 +162,7 @@ def _layout_scope(nodes,scope,names):
     here=spine[-1];rev=[here]
     while inc[here]:
         n=nodes[here];ps=[(e.source,e.kind) for e in edges if e.target==here]
-        pin='foreground' if n.name.startswith('ApplyPixelMask') else 'background' if n.reg in ('Merge','ChannelBoolean') else 'other'
+        pin='foreground' if n.name.startswith(('ApplyPixelMask','ClipMatte')) else 'background' if n.reg in ('Merge','MultiMerge','ChannelBoolean') else 'other'
         direct=[a for a,p in ps if p.lower()==pin]
         nxt=direct[0] if direct else preferred.get(here)
         if nxt not in inc[here]:
@@ -234,12 +236,7 @@ def _layout_scope(nodes,scope,names):
     raw={n:(round(55+px*110,3),round(16.17+py*33,3)) for n,(px,py) in positions.items()}
     return raw,spine,edges,cross
 
-def _arrange_underlays(src):
-    """Reduce nested generated folder backdrops to separated top-level boxes.
-
-    Processing nodes and their connections remain byte-for-byte unchanged.
-    Folder ancestry is taken from the compiler's PSD path comments.
-    """
+def _read_underlays(src):
     pairs=_brace_pairs(src);items=[]
     pat=re.compile(r'^\t\t([A-Za-z_]\w*)\s*=\s*Underlay\s*\{',re.M)
     for match in pat.finditer(src):
@@ -255,6 +252,16 @@ def _arrange_underlays(src):
         path=note[len(prefix):].split(';',1)[0];x,y,w,h=map(float,(shape.group(2),shape.group(3),shape.group(5),shape.group(6)))
         items.append({'path':path,'span':(match.start(),end),'block':block,'shape':shape,'left':x-w/2,'right':x+w/2,'y':y,'h':h})
     if not items:raise ValueError('No recognized top-level Underlays')
+    return items
+
+
+def _arrange_underlays(src):
+    """Reduce nested generated folder backdrops to separated top-level boxes.
+
+    Processing nodes and their connections remain byte-for-byte unchanged.
+    Folder ancestry is taken from the compiler's PSD path comments.
+    """
+    items=_read_underlays(src)
     paths=[v['path'] for v in items]
     for item in items:item['keep']=not any(item['path'].startswith(p+'/') for p in paths if p!=item['path'])
     top=sorted((v for v in items if v['keep']),key=lambda v:v['left'])
@@ -274,6 +281,7 @@ def _arrange_underlays(src):
     out=src
     for (a,b),new in sorted(replacements,reverse=True):out=out[:a]+new+out[b:]
     def strip_underlays(text):
+        pat=re.compile(r'^\t\t([A-Za-z_]\w*)\s*=\s*Underlay\s*\{',re.M)
         braces=_brace_pairs(text);spans=[]
         for match in pat.finditer(text):
             end=braces[match.end()-1]+1
@@ -288,38 +296,105 @@ def _arrange_underlays(src):
     count+=4*len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*Custom\s*\{',out,re.M))
     return out,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'changed_positions':0,'removed_nested_underlays':len(items)-len(top),'scopes':[],'non_position_sha256':hashlib.sha256(unchanged.encode('utf8')).hexdigest(),'position_only':out==src}
 
+def _pack_folder_segments(nodes,names,coords,items):
+    # Clean compiler's top-level Underlays are generated from the original
+    # node bounds. Preserve that membership, but use the semantic planner
+    # positions within each independent horizontal region.
+    membership={}
+    for name in names:
+        x,y=nodes[name].old
+        hits=[i for i,v in enumerate(items) if v['left']<=x<=v['right'] and
+              v['y']-v['h']/2<=y<=v['y']+v['h']/2]
+        if len(hits)>1:raise ValueError('Ambiguous clean folder member '+name)
+        if hits:membership[name]=hits[0]
+    groups=collections.defaultdict(list)
+    for n,i in membership.items():groups[i].append(n)
+    if len(groups)!=len(items):raise ValueError('Empty clean folder annotation')
+    # Segment order follows the compiler's left-to-right group/canvas order.
+    # Keep contiguous non-folder nodes together, avoiding one big detached
+    # section that could cross the main rail.
+    ordered=sorted(names,key=lambda n:(nodes[n].old[0],nodes[n].old[1],n))
+    segments=[];seen=set();loose=[]
+    for n in ordered:
+        g=membership.get(n)
+        if g is None:loose.append(n);continue
+        if g in seen:continue
+        if loose:segments.append((None,loose));loose=[]
+        segments.append((g,groups[g]));seen.add(g)
+    if loose:segments.append((None,loose))
+    cursor=55.;packed={};boxes={}
+    for g,segment in segments:
+        left=min(coords[n][0] for n in segment);dx=cursor-left
+        for n in segment:packed[n]=(round(coords[n][0]+dx,3),coords[n][1])
+        xs=[packed[n][0] for n in segment];ys=[packed[n][1] for n in segment]
+        if g is not None:
+            boxes[g]=(min(xs)-70.,max(xs)+70.,min(ys)-40.,max(ys)+40.)
+        cursor=max(xs)+220.
+    if set(packed)!=set(names) or len(set(packed.values()))!=len(names):
+        raise ValueError('Missing/overlapping clean placements')
+    bounds=[v for _,v in sorted(boxes.items(),key=lambda x:x[1][0])]
+    if any(a[1]>=b[0] for a,b in zip(bounds,bounds[1:])):
+        raise ValueError('Clean folder boxes overlap')
+    return packed,boxes
+
+
+def _normal_layout_bytes(src,clean_annotations=False):
+    nn,_=parse(src)
+    spans=[n.span for n in nn.values()]
+    if clean_annotations:
+        spans += [(v['span'][0]+v['shape'].start(),v['span'][0]+v['shape'].end())
+                  for v in _read_underlays(src)]
+    for a,b in sorted(spans,reverse=True):src=src[:a]+'<POS>'+src[b:]
+    return src
+
+
 def arrange_text(src):
-    # Folder underlays are sized against compiler positions. Moving children
-    # without moving and resizing their enclosing underlay would mislead users.
-    if re.search(r'^\s*[A-Za-z_]\w*\s*=\s*Underlay\s*\{',src,re.M):
-        return _arrange_underlays(src)
-    nodes,scopes=parse(src);raw={};metrics=[]
+    has_underlays=bool(re.search(r'^\s*[A-Za-z_]\w*\s*=\s*Underlay\s*\{',src,re.M))
+    clean_annotations=has_underlays and bool(re.search(r'^\s*[A-Za-z_]\w*\s*=\s*MultiMerge\s*\{',src,re.M))
+    # The old Underlay-only branch skipped all tool placement in clean mode.
+    # Strict graphs retain their previous behavior; clean graphs reuse the
+    # NodeKit rail planner and resize their existing annotations with it.
+    if has_underlays and not clean_annotations:return _arrange_underlays(src)
+    items=_read_underlays(src) if clean_annotations else []
+    nodes,scopes=parse(src);raw={};metrics=[];annotations=[]
     for scope,names in scopes.items():
-        coords,spine,edges,cross=_layout_scope(nodes,scope,names);raw.update(coords)
+        coords,spine,edges,cross=_layout_scope(nodes,scope,names)
+        if clean_annotations and scope is None:
+            coords,boxes=_pack_folder_segments(nodes,names,coords,items)
+            for i,item in enumerate(items):
+                l,r,t,b=boxes[i];shape=item['shape'];offset=item['span'][0]
+                new=shape.group(1)+f'{(l+r)/2:.3f}, {(t+b)/2:.3f}'+shape.group(4)+f'{r-l:.3f}, {b-t:.3f}'+shape.group(7)
+                annotations.append(((offset+shape.start(),offset+shape.end()),new))
+        raw.update(coords)
+        if any(coords[a][0]>=coords[b][0] for a,b in zip(spine,spine[1:])):
+            raise ValueError('Canvas rail is not left-to-right')
         def size(p):
             x=[p[n][0] for n in names];y=[p[n][1] for n in names];return [round(max(x)-min(x),3),round(max(y)-min(y),3)]
         def l1(p):return round(sum(abs(p[e.source][0]-p[e.target][0])/110+abs(p[e.source][1]-p[e.target][1])/33 for e in edges),4)
         before={n:nodes[n].old for n in names}
-        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross})
-    replacements=[(nodes[n].span,raw[n]) for n in nodes]
+        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'main_rail':spine,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross,'overlapping_positions':len(names)-len(set(coords.values()))})
+    replacements=[(nodes[n].span,f'{raw[n][0]:.3f}, {raw[n][1]:.3f}') for n in nodes]+annotations
     output=src
-    for (a,b),(x,y) in sorted(replacements,reverse=True):output=output[:a]+f'{x:.3f}, {y:.3f}'+output[b:]
-    # The strongest gate: after masking position number ranges, every remaining
-    # byte (including media path, parameter values, groups, connections) must match.
-    def normalize(s):
-        nn,_=parse(s)
-        for a,b in sorted((n.span for n in nn.values()),reverse=True):s=s[:a]+'<POS>'+s[b:]
-        return s
-    if normalize(src)!=normalize(output):raise ValueError('Non-position content was altered')
+    for (a,b),new in sorted(replacements,reverse=True):output=output[:a]+new+output[b:]
+    if _normal_layout_bytes(src,clean_annotations)!=_normal_layout_bytes(output,clean_annotations):
+        raise ValueError('Non-position content was altered')
     newnodes,_=parse(output)
     if any(newnodes[n].old!=raw[n] for n in nodes):raise ValueError('Position readback mismatch')
-    return output,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':len(nodes),'changed_positions':sum(raw[n]!=nodes[n].old for n in nodes),'scopes':metrics,'non_position_sha256':hashlib.sha256(normalize(src).encode('utf8')).hexdigest(),'position_only':True}
+    # Preserve the established host count for clean: Fusion expands each
+    # Custom tool into four additional internal tools when imported.
+    count=len(nodes)+len(items)+(4*sum(v.reg=='Custom' for v in nodes.values()) if clean_annotations else 0)
+    return output,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'processing_nodes':len(nodes),'changed_positions':sum(raw[n]!=nodes[n].old for n in nodes),'folder_underlays':len(items),'scopes':metrics,'non_position_sha256':hashlib.sha256(_normal_layout_bytes(src,clean_annotations).encode('utf8')).hexdigest(),'position_only':True}
 
-def arrange_file(source,output=None):
+def arrange_file(source,output=None,*,version_fallback=False):
     source=Path(source).resolve(strict=True);target=Path(output) if output else source.with_name(source.stem+'-arranged.comp')
     if target.resolve()==source:raise ValueError('Refusing source overwrite')
     raw=source.read_bytes();src=raw.decode('utf8');new,receipt=arrange_text(src);data=new.encode('utf8')
-    if target.exists() and target.read_bytes()!=data:raise FileExistsError('Existing different layout: '+str(target))
+    if target.exists() and target.read_bytes()!=data:
+        # Import retries must not replace a comp that a saved project could
+        # still reference. Explicit CLI output paths keep fail-closed behavior.
+        if not version_fallback:raise FileExistsError('Existing different layout: '+str(target))
+        target=target.with_name(target.stem+'-'+VERSION+target.suffix)
+        if target.exists() and target.read_bytes()!=data:raise FileExistsError('Existing different versioned layout: '+str(target))
     target.parent.mkdir(parents=True,exist_ok=True)
     if not target.exists():target.write_bytes(data)
     receipt.update({'source_sha256':hashlib.sha256(raw).hexdigest(),'output_sha256':hashlib.sha256(data).hexdigest(),'source':str(source),'output':str(target)})

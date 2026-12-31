@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from psd2fusion.clean_graph import CleanCompiler
 from psd2fusion.practical import PracticalCompiler, materialize
-from psd2fusion.arrange_layout import arrange_text
+from psd2fusion.arrange_layout import arrange_text, arrange_file, parse, _normal_layout_bytes, _read_underlays
 from psd2fusion.semantic import ClippingChain, SemanticDocument, SemanticGroup, SemanticLayer
 from PIL import Image
 
@@ -45,6 +45,37 @@ class CleanGraphTests(unittest.TestCase):
         self.assertLess(x1+w1/2,x2-w2/2)
         positions=re.findall(r'(?:OperatorInfo|UnderlayInfo) \{ Pos = \{ ([-.0-9]+), ([-.0-9]+)',graph)
         self.assertEqual(len(positions),len(set(positions)))
+    def test_clean_arranges_multimerge_rail_without_altering_processing(self):
+        base=SemanticLayer("a"*16,"base",kind="pixel",asset_path="a.png",parent_id="c"*16)
+        clip=SemanticLayer("b"*16,"clip",kind="pixel",asset_path="b.png",parent_id="c"*16,clipping_base_id=base.id)
+        base.clipping_members=[clip.id]
+        folder=SemanticGroup("c"*16,"first",children=[base,clip])
+        other=SemanticLayer("d"*16,"other",kind="pixel",asset_path="d.png",parent_id="e"*16)
+        folder2=SemanticGroup("e"*16,"second",children=[other])
+        graph=self.compile([folder,folder2],[ClippingChain(base.id,[clip.id])])
+        arranged,receipt=arrange_text(graph)
+        self.assertTrue(receipt["position_only"])
+        self.assertGreater(receipt["changed_positions"],0)
+        self.assertEqual(_normal_layout_bytes(graph,True),_normal_layout_bytes(arranged,True))
+        nodes,_=parse(arranged)
+        self.assertEqual(len(nodes),len({node.old for node in nodes.values()}))
+        scope=receipt["scopes"][0]
+        self.assertTrue(scope["main_rail_same_y"])
+        rail=scope["main_rail"]
+        self.assertEqual(rail[-1],"MediaOut1")
+        self.assertTrue(all(nodes[a].old[0]<nodes[b].old[0] for a,b in zip(rail,rail[1:])))
+        boxes=sorted(_read_underlays(arranged),key=lambda x:x["left"])
+        self.assertEqual(len(boxes),2)
+        self.assertLess(boxes[0]["right"],boxes[1]["left"])
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"input.comp"; source.write_bytes(graph.encode("utf8"))
+            old=source.with_name("input-arranged.comp"); old.write_bytes(b"previous layout")
+            with self.assertRaises(FileExistsError): arrange_file(source)
+            actual=arrange_file(source,version_fallback=True)
+            self.assertEqual(old.read_bytes(),b"previous layout")
+            self.assertEqual(Path(actual["output"]).read_bytes(),arranged.encode("utf8"))
+            self.assertEqual(arrange_file(source,version_fallback=True)["output_sha256"],actual["output_sha256"])
+
     def test_arranger_reduces_nested_underlays_without_changing_processing(self):
         leaf=SemanticLayer('a'*16,'leaf',kind='pixel',asset_path='a.png',parent_id='b'*16)
         child=SemanticGroup('b'*16,'child',parent_id='c'*16,children=[leaf])
