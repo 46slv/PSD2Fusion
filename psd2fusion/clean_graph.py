@@ -53,20 +53,31 @@ class CleanCompiler(PracticalCompiler):
         name=self.name('ApplyMask',layer.id);xy=self.position(2,depth)
         self._emit(f._merge(name,f._Source(self._root_background_name),result.output,'Normal',1,'PSD mask: '+self._path(layer),*xy,effect_mask=mask,center=self.source_centers.get(result.output.name)));self.merge_count+=1
         return f._ItemResult(f._Source(name),f._Source(name))
+    def _visible_here(self,layer):
+        """Honor effective visibility at its owning boundary.
+
+        A hidden ancestor already has an outer switch. Preserve the local
+        enabled state of its descendants so re-enabling that folder restores
+        its original children, rather than a completely empty group.
+        """
+        if not layer.visible:return False
+        if layer.effective_visible:return True
+        parent=self.lookup.get(layer.parent_id)
+        return parent is not None and not parent.effective_visible
     def _stack(self,background,entries,layer,depth):
         if not entries:return background
         name=self.name('Stack',layer.id if layer else self.doc.source_sha256);x,y=self.position(0,depth)
         # Fusion evaluates the first LayerOrder entry first (bottommost).
         inputs=[f._input_value('LayerOrder','ScriptVal { { [0] = 1'+''.join(', '+str(i) for i in range(2,len(entries)+1))+' } }'),f._input_connection('Background',background)]
         for i,(l,s,blend) in enumerate(entries,1):
-            mode=self._mode_id(l.blend if l.blend!='Pass Through' else 'Normal');inputs.extend([f._input_connection('["Layer%d.Foreground"]'%i,s),f._input_value('["Layer%d.ApplyMode"]'%i,'FuID { '+f._quote(mode)+' }'),f._input_value('["Layer%d.Operator"]'%i,'FuID { "Over" }'),f._input_value('["Layer%d.Blend"]'%i,'%.6f'%blend),f._input_value('LayerName%d'%i,f._quote(l.name)),f._input_value('LayerEnabled%d'%i,'1' if (l.visible and l.effective_visible) else '0')])
+            mode=self._mode_id(l.blend if l.blend!='Pass Through' else 'Normal');inputs.extend([f._input_connection('["Layer%d.Foreground"]'%i,s),f._input_value('["Layer%d.ApplyMode"]'%i,'FuID { '+f._quote(mode)+' }'),f._input_value('["Layer%d.Operator"]'%i,'FuID { "Over" }'),f._input_value('["Layer%d.Blend"]'%i,'%.6f'%blend),f._input_value('LayerName%d'%i,f._quote(l.name)),f._input_value('LayerEnabled%d'%i,'1' if self._visible_here(l) else '0')])
             center=self.source_centers.get(s.name)
             if center is not None:inputs.append(f._input_value('["Layer%d.Center"]'%i,'{ %.12f, %.12f }'%center))
         notes=['PSD layers: '+'; '.join(self._path(l) for l,s,b in entries)]
         notes.extend('APPROXIMATION: PSD '+l.blend+' uses Fusion '+self._mode_id(l.blend)+' at '+self._path(l) for l,s,b in entries if l.blend in ('Subtract','Divide'))
         self._emit(f._simple_tool(name,'MultiMerge',inputs,'; '.join(notes),x,y));return f._Source(name)
     def sequence(self,items,backdrop,depth,scope):
-        current=backdrop;entries=[];i=0;prev_kind=None
+        current=backdrop;entries=[];i=0
         def flush():
             nonlocal current,entries
             current=self._stack(current,entries,items[0] if items else None,depth);entries=[]
@@ -87,8 +98,8 @@ class CleanCompiler(PracticalCompiler):
                     inputs.append(f._input_value('AlphaExpression',f._quote('i1')))
                     name=self.name('PassFolder',l.id);xy=self.position(1,depth);self._emit(f._simple_tool(name,'Custom',inputs,'PSD pass-through folder: '+self._path(l),*xy))
                     merged=self.name('FolderMerge',l.id);xy=self.position(0,depth);self._emit(f._merge(merged,backdrop,f._Source(name),'Normal',1,'PSD folder switch: '+self._path(l),*xy,effect_mask=folder_mask));self.merge_count+=1
-                    if not l.visible:self._bypass(merged)
-                    current=f._Source(merged);i+=1;prev_kind='group'
+                    if not self._visible_here(l):self._bypass(merged)
+                    current=f._Source(merged);i+=1
                     if top_group:self._top_underlay(l,group_start)
                     continue
                 bn=self.name('Canvas',l.id);x,y=self.position(0,depth+1);self._emit(self.background(bn,self.doc.width,self.doc.height,'PSD folder canvas: '+self._path(l),x,y));source=self.sequence(l.children,f._Source(bn),depth+1,scope+'I').output
@@ -107,18 +118,8 @@ class CleanCompiler(PracticalCompiler):
                 # restore the original base alpha once after the whole stack.
                 # Clipping each member separately against fractional base
                 # alpha would apply that alpha twice and leak base colour.
-                matte_bg=original
-                if l.is_group and l.blend=='Normal' and prev_kind=='pixel':
-                    # A clipped member of a Normal group whose preceding
-                    # sibling is a pixel layer composites over the
-                    # accumulated stack, not only the group alpha
-                    # (matches psd_tools/CSP compositing of such groups).
-                    # The straight base must be that accumulated stack;
-                    # straightening only the group would leak black where
-                    # the group is transparent but the stack is opaque.
-                    matte_bg=self._stack(current,entries+[(l,original,l.opacity)],l,depth)
                 name=self.name('ClipStraight',l.id);xy=self.position(1,depth)
-                inputs=[f._input_connection('Image1',matte_bg)]
+                inputs=[f._input_connection('Image1',original)]
                 for channel in ('r','g','b'):
                     inputs.append(f._input_value({'r':'RedExpression','g':'GreenExpression','b':'BlueExpression'}[channel],f._quote(channel+'1/max(a1,0.000001)')))
                 inputs.append(f._input_value('AlphaExpression',f._quote('1')))
@@ -135,44 +136,18 @@ class CleanCompiler(PracticalCompiler):
                     mode=self._mode_id(member.blend)
                     note='PSD clipped layer: '+self._path(member)
                     if member.blend in ('Subtract','Divide'):note+='; APPROXIMATION: PSD '+member.blend+' uses Fusion '+mode
-                    member_opacity=member.opacity*(member.fill_opacity if member.fill_opacity is not None else 1)
-                    center=self.source_centers.get(fg.name)
-                    if member.blend=='Normal':
-                        # Premultiplied fg over the straight opaque base with
-                        # normal alpha compositing (strict recipe parity).
-                        self._emit(f._merge(combined,source,fg,'Normal',member_opacity,note,x,y,center=center))
-                    else:
-                        # Blend in straight RGB: un-premultiply the member,
-                        # blend opaque over the straight base, then cover by
-                        # the member alpha and composite with its opacity.
-                        # (Plain premultiplied fg with ProcessAlpha off darkens
-                        # every semi-transparent clipped pixel.)
-                        sname=self.name('ClipMemberStraight',member.id);sx,sy=self.position(2,depth)
-                        sinputs=[f._input_connection('Image1',fg)]
-                        for channel in ('r','g','b'):
-                            sinputs.append(f._input_value({'r':'RedExpression','g':'GreenExpression','b':'BlueExpression'}[channel],f._quote(channel+'1/max(a1,0.000001)')))
-                        sinputs.append(f._input_value('AlphaExpression',f._quote('1')))
-                        self._emit(f._simple_tool(sname,'Custom',sinputs,'PSD clipped member straight: '+self._path(member),sx,sy))
-                        bname=self.name('ClipMemberBlend',member.id);bx,by=self.position(1,depth)
-                        self._emit(f._merge(bname,source,f._Source(sname),mode,1,note+' (straight blend)',bx,by,center=center));self.merge_count+=1
-                        cname=self.name('ClipMemberCover',member.id);cx,cy=self.position(2,depth)
-                        cinputs=[f._input_connection('Image1',f._Source(bname)),f._input_connection('Image2',fg)]
-                        for channel in ('r','g','b'):
-                            cinputs.append(f._input_value({'r':'RedExpression','g':'GreenExpression','b':'BlueExpression'}[channel],f._quote(channel+'1*a2')))
-                        cinputs.append(f._input_value('AlphaExpression',f._quote('a2')))
-                        self._emit(f._simple_tool(cname,'Custom',cinputs,'PSD clipped member coverage: '+self._path(member),cx,cy))
-                        self._emit(f._merge(combined,source,f._Source(cname),'Normal',member_opacity,note,x,y))
-                    if not member.visible or not member.effective_visible:self._bypass(combined)
+                    self._emit(f._merge(combined,source,fg,mode,member.opacity*(member.fill_opacity if member.fill_opacity is not None else 1),note,x,y,process_alpha=False,center=self.source_centers.get(fg.name)))
+                    if not self._visible_here(member):self._bypass(combined)
                     self.merge_count+=1;self.clip_count+=1;source=f._Source(combined)
                 name=self.name('ClipMatte',l.id);xy=self.position(1,depth)
-                self._emit(f._merge(name,matte_bg,source,'Normal',1,'PSD clipping base matte: '+self._path(l),*xy,operator='In'));self.merge_count+=1;source=f._Source(name)
-                if not l.effective_visible:self._bypass(name)
+                self._emit(f._merge(name,original,source,'Normal',1,'PSD clipping base matte: '+self._path(l),*xy,operator='In'));self.merge_count+=1;source=f._Source(name)
+                if not self._visible_here(l):self._bypass(name)
                 self.clip_recipes.append({'base':l.id,'members':len(members),'recipe':'straight local stack with original base matte applied once'})
-                entries.append((l,source,l.opacity));i=j;prev_kind='group' if l.is_group else 'pixel'
+                entries.append((l,source,l.opacity));i=j
                 if top_group:flush();self._top_underlay(l,group_start)
                 continue
             if l.clipping_base_id:raise ValueError('Unexpected unconsumed clipping member')
-            entries.append((l,source,l.opacity*(l.fill_opacity if l.fill_opacity is not None else 1)));i+=1;prev_kind='group' if l.is_group else 'pixel'
+            entries.append((l,source,l.opacity*(l.fill_opacity if l.fill_opacity is not None else 1)));i+=1
             if top_group:
                 flush();self._top_underlay(l,group_start)
         flush();return f._SequenceResult(current,self._current_tools,None)

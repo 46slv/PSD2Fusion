@@ -47,10 +47,20 @@ python -m psd2fusion.practical path\to\art.psd -o path\to\output
 python -m psd2fusion.practical path\to\art.psd -o path\to\strict-output --graph-style strict
 ```
 
-Use a different output folder for each graph style. Clean mode uses native
-Fusion blend modes and retains the existing labelled Subtract/Divide
-approximations; pixel equivalence to Photoshop depends on the source and has
-not been established for all blend modes, masks and clipping combinations.
+The practical converter preserves clipping flags on both layers and groups.
+A clipped group stays in the same sibling chain: it does not become a new
+clipping base for the layers above it. Nested chains stay inside the group.
+This uses the serialized PSD flag instead of the library's Photoshop preview
+compatibility setting.
+
+A newer conversion recipe or a different graph style writes to a versioned
+sibling directory when a same-source output already exists. Older assets and
+the Resolve comps that link to them are left in place. A verified matching
+output is reused; incomplete or modified outputs are not silently replaced.
+
+Clean mode uses native Fusion blend modes and keeps the existing labelled
+Subtract/Divide approximations. PSD pixel parity is not guaranteed for every
+blend mode, mask and clipping combination.
 
 ## DaVinci Resolve launcher
 

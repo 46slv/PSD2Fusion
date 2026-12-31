@@ -16,7 +16,7 @@ from .assets import _raw_by_id,_children,_paste_clipped
 from . import fusion_comp as f
 from .manifest import write_manifest
 
-VERSION='0.5.0-practical-bbox'
+VERSION='0.5.1-practical-bbox'
 NATIVE_BITMAP_SETTINGS={'verified':True,'reg':'BitmapMask','image_input':'Image','channel_input':'Channel','alpha_value':'Alpha','output':'Mask'}
 EXTRA_MODES={'Darken':'Darken','Lighten':'Lighten','Linear Burn':'LinearBurn','Soft Light':'Soft Light','Hard Light':'Hard Light','Color Burn':'Color Burn','Color Dodge':'Color Dodge','Hard Mix':'HardMix','Subtract':'Difference','Divide':'Normal'}
 # Native IDs originally enumerated by PSD2Fusion; new IDs are candidates until
@@ -310,16 +310,35 @@ def verified_existing(out,source_sha,style,graph_style='clean'):
     m=json.loads(mp.read_text(encoding='utf8'));a=m['artifacts'];return m.get('source_sha256')==source_sha and m.get('practical_style')==style and m.get('graph_style')==graph_style and m.get('practical_version')==VERSION and (out/a['composition']).is_file() and sha(out/a['composition'])==m.get('composition_sha256') and all((out/v['path']).is_file() and sha(out/v['path'])==v['sha256'] for v in a['assets'].values())
 
 
+
+def _other_complete_recipe(out,source_sha,style,graph_style):
+    """Recognize a same-source legacy output; never move it or write into it."""
+    if (out/'.incomplete').exists() or not (out/'PSD2Fusion.comp').is_file():
+        return False
+    try:
+        m=json.loads((out/'manifest.json').read_text(encoding='utf8'))
+    except (OSError,ValueError):
+        return False
+    if not isinstance(m,dict) or m.get('source_sha256')!=source_sha:
+        return False
+    old_version=m.get('practical_version')
+    return isinstance(old_version,str) and bool(old_version) and (
+        old_version!=VERSION or m.get('practical_style')!=style or m.get('graph_style')!=graph_style
+    )
+
 def convert(src,outroot,style='mask',mask_settings=None,compare_legacy=False,graph_style='clean'):
     if graph_style not in ('clean','strict'):raise ValueError('graph_style must be clean or strict')
     src=Path(src).resolve(strict=True);outroot=Path(outroot).resolve();source_sha=sha(src);out=outroot/(src.stem+'-'+source_sha[:10]);
     if out.exists():
         if verified_existing(out,source_sha,style,graph_style):return {'status':'reused','output':str(out),'source_sha256':source_sha}
-        # Re-conversion must not fail just because an older-version or
-        # incomplete output occupies the canonical folder (one-click Lua
-        # uses a fixed output name). Preserve the old output beside it.
-        aside=out.with_name(out.name+'.prev-'+time.strftime('%Y%m%d%H%M%S'))
-        out.rename(aside);print('PSD2Fusion: existing output moved aside to '+str(aside),file=sys.stderr)
+        if not _other_complete_recipe(out,source_sha,style,graph_style):
+            raise FileExistsError('Existing output is incomplete or different; choose a new output folder: '+str(out))
+        # A saved Resolve composition may still reference this directory's
+        # assets by absolute path. Never rename or overwrite an older recipe.
+        out=out.with_name(f'{out.name}-{VERSION}-{graph_style}-{style}')
+        if out.exists():
+            if verified_existing(out,source_sha,style,graph_style):return {'status':'reused','output':str(out),'source_sha256':source_sha}
+            raise FileExistsError('Existing versioned output is incomplete or different; choose a new output folder: '+str(out))
     if graph_style=='clean' and compare_legacy:raise ValueError('compare_legacy requires graph_style=strict so the reference uses full-canvas assets')
     doc=parse_psd(str(src));psd=PSDImage.open(src);raw,mask_info=preflight(doc,psd);out.mkdir(parents=True,exist_ok=False);(out/'.incomplete').write_text('Incomplete until manifest and asset hashes verify',encoding='utf8');t=time.monotonic();assets,mask_paths=materialize(doc,raw,mask_info,out,graph_style)
     if graph_style=='clean':

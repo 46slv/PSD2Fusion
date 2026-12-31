@@ -159,6 +159,23 @@ def _mode_name(psd: Any) -> str:
     return str(getattr(value, "name", value)).upper()
 
 
+
+def _raw_clipping(layer: Any) -> bool:
+    """Use the serialized clipping byte, not the preview compositor's policy.
+
+    psd-tools' Group.clipping intentionally reports False for every group in
+    its default Photoshop compatibility mode. Other writers can set the same
+    LayerRecord NON_BASE flag on both groups and leaves. The group header
+    (not its bounding divider) carries that flag. Preserve it in the IR so a
+    clipped group cannot accidentally become a new base for later siblings.
+    """
+    from psd_tools.constants import Clipping
+
+    value = getattr(getattr(layer, "_record", None), "clipping", None)
+    if value is not None:
+        return value == Clipping.NON_BASE
+    return bool(getattr(layer, "clipping", False))
+
 def _blend_clipped_as_group(layer: Any) -> Tuple[bool, str]:
     """Return PSD ``clbl`` plus whether the value was explicit or defaulted."""
 
@@ -331,11 +348,7 @@ def parse_psd(path: str) -> SemanticDocument:
                 )
 
         for raw, node in zip(raw_items, nodes):
-            try:
-                clipped = bool(getattr(raw, "clipping", False))
-            except Exception:
-                clipped = False
-            if clipped:
+            if _raw_clipping(raw):
                 if base is None:
                     node.warnings.append("Orphan clipping flag has no preceding base")
                     document.warnings.append(
