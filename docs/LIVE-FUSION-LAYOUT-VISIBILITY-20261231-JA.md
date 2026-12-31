@@ -48,3 +48,22 @@
 - 現実装の Underlay は見た目の注釈であり、GroupOperator の代替として編集性を満たしたとは扱わない。
 - 候補は現在の合成、クリッピング、色、非表示単一スイッチを維持したまま、独立した fixture で実 Group の入出力・展開・保存再読込を確認してから本素材で比較する。現行出力を悪化させない。
 - 0.5.2 の実機では既存未接続 MediaOut Index 0 を再利用し、接続済み comp には挿入しないこと、ClipMatte を常時活動させることで親の単一スイッチ OFF→ON→OFF が復帰することを確認。0.5.3 は UnderlayInfo の X=中央・Y=上端という実機座標系を正し、表示枠内の所属ノードと 5K RGB の完全一致を確認した。これは native GroupOperator 化の合格を意味しない。
+
+## Expanded-frame geometry (v0.5.6)
+
+The previous center-point-only check missed native GroupOperator windows.
+Arrangement now proceeds bottom-up and reserves the actual serialized
+`GroupInfo.Size` width, height and anchor offsets in the parent scope. Node
+rectangles include connectors. Each semantic column is stretched horizontally
+as necessary, then stacked upwards/downwards from the unchanged common Merge
+rail; distant/large background groups do not lengthen unrelated branches.
+Parent views enclose the **full child rectangles** with margins, recursively.
+Collapsed windows use the same coordinates so ordinary edits remain possible;
+expand the desired group and pan/zoom the Fusion flow as needed. Simultaneously
+expanded very large nested groups use more canvas space by design.
+
+This is a view-only change; compiler, blend modes, group/clip membership and
+source assets are unchanged. Re-import a PSD to generate the expanded-frame
+layout. For an older narrow group in Arrange Nodes, native Fusion does not
+permit live frame resize through the tested position API; use the explicit
+layout-only arranged `.comp` copy (the active original remains unchanged).

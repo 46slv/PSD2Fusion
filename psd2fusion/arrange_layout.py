@@ -13,7 +13,9 @@ try:
 except ImportError:
     from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
 
-VERSION='psd-layout-native-7'
+from .expanded_layout import Extent, pack, enclosing_view, overlaps, fits_view
+
+VERSION='psd-layout-native-9'
 UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
 UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
 NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -375,7 +377,8 @@ def arrange_text(src):
     if has_underlays and not clean_annotations:return _arrange_underlays(src)
     items=_read_underlays(src) if clean_annotations else []
     nodes,scopes=parse(src);raw={};metrics=[];annotations=[]
-    for scope,names in scopes.items():
+    sizes={};extents={n:Extent() for n in nodes}
+    for scope,names in reversed(list(scopes.items())):
         coords,spine,edges,cross=_layout_scope(nodes,scope,names)
         if clean_annotations and scope is None:
             coords,boxes=_pack_folder_segments(nodes,names,coords,items)
@@ -390,6 +393,13 @@ def arrange_text(src):
                 if len(hits)>1:raise ValueError("Ambiguous packed Underlay")
                 labels[n]=hits[0] if hits else None
             coords=_reduce_crossings(coords,edges,spine,labels)
+        own_extents={n:extents[n] for n in names}
+        if any(nodes[n].reg=='GroupOperator' and n in sizes for n in names):
+            coords=pack(coords,own_extents,coords[spine[0]][1])
+        if scope is not None and nodes[scope].reg=='GroupOperator' and scope.startswith('FolderGroup'):
+            coords,sizes[scope]=enclosing_view(coords,own_extents)
+            extents[scope]=Extent.group(sizes[scope])
+            assert fits_view(coords,own_extents,sizes[scope])
         raw.update(coords)
         if any(coords[a][0]>=coords[b][0] for a,b in zip(spine,spine[1:])):
             raise ValueError('Canvas rail is not left-to-right')
@@ -397,31 +407,18 @@ def arrange_text(src):
             x=[p[n][0] for n in names];y=[p[n][1] for n in names];return [round(max(x)-min(x),3),round(max(y)-min(y),3)]
         def l1(p):return round(sum(abs(p[e.source][0]-p[e.target][0])/110+abs(p[e.source][1]-p[e.target][1])/33 for e in edges),4)
         before={n:nodes[n].old for n in names}
-        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'main_rail':spine,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross,'crossings_before':_cross_count(edges,before),'crossings_after':_cross_count(edges,coords),'overlapping_positions':len(names)-len(set(coords.values()))})
-    # Native groups otherwise auto-frame around their negative local positions;
-    # their header can clip the first producer row when expanded. Use the
-    # native GroupInfo geometry format read back from Resolve, explicit local
-    # x centered / y top-padded coordinates, and leave groups collapsed by
-    # default to avoid overlaying every ancestor/descendant on initial import.
-    sizes={}
-    for scope,names in scopes.items():
-        if scope is None or not scope.startswith('FolderGroup'):continue
-        if nodes[scope].reg!='GroupOperator':continue
-        xs=[raw[n][0] for n in names];ys=[raw[n][1] for n in names]
-        center=(min(xs)+max(xs))/2
-        width=max(xs)-min(xs)+126.
-        height=max(ys)-min(ys)+150.
-        sizes[scope]=(width,height)
-        for n in names:raw[n]=(round(raw[n][0]-center,3),round(raw[n][1]-min(ys)+65.,3))
+        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'main_rail':spine,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross,'crossings_before':_cross_count(edges,before),'crossings_after':_cross_count(edges,coords),'overlapping_positions':len(names)-len(set(coords.values())), 'expanded_rectangle_overlaps':len(overlaps(coords,own_extents))})
+    # Scope ordering is bottom-up for recursive extents; expose root first in receipts.
+    metrics.reverse()
     pairs=_brace_pairs(src)
     replacements=[]
     for n,node in nodes.items():
         x,y=raw[n]
         if n in sizes:
-            width,height=sizes[n]
+            width,height,anchor_x,anchor_y=sizes[n]
             view=(f'ViewInfo = GroupInfo {{ Pos = {{ {x:.3f}, {y:.3f} }}, '
                   f'Flags = {{ AllowPan = true, AutoSnap = true, RemoveRouters = true }}, '
-                  f'Size = {{ {width:.3f}, {height:.3f}, {width/2:.3f}, 24.2424 }}, '
+                  f'Size = {{ {width:.3f}, {height:.3f}, {anchor_x:.3f}, {anchor_y:.4f} }}, '
                   'Direction = "Horizontal", PipeStyle = "Direct", Scale = 1, Offset = { 0, 0 } }')
             replacements.append((_generated_group_view_span(src,node,pairs),view))
         else:

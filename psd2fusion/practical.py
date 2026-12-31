@@ -16,7 +16,7 @@ from .assets import _raw_by_id,_children,_paste_clipped
 from . import fusion_comp as f
 from .manifest import write_manifest
 
-VERSION='0.5.4-practical-bbox'
+VERSION='0.5.6-practical-bbox'
 NATIVE_BITMAP_SETTINGS={'verified':True,'reg':'BitmapMask','image_input':'Image','channel_input':'Channel','alpha_value':'Alpha','output':'Mask'}
 EXTRA_MODES={'Darken':'Darken','Lighten':'Lighten','Linear Burn':'LinearBurn','Soft Light':'Soft Light','Hard Light':'Hard Light','Color Burn':'Color Burn','Color Dodge':'Color Dodge','Hard Mix':'HardMix','Subtract':'Difference','Divide':'Normal'}
 # Native IDs originally enumerated by PSD2Fusion; new IDs are candidates until
