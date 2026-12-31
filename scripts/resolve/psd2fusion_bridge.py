@@ -89,7 +89,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print("PSD2FUSION_PHASE=converter_start", file=sys.stderr)
     try:
-        rec = convert_arranged(psd, output)
+        rec = convert_arranged(psd, output, graph_style="sectioned")
         d = Path(rec["output"])
         relinked_path = relink(d)
         receipt = arrange_file(relinked_path, d / (relinked_path.stem + "-arranged.comp"), version_fallback=True)

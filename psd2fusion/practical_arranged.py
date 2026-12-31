@@ -20,7 +20,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description='PSD to Fusion with layout-only arranged alternative')
     p.add_argument('source');p.add_argument('-o','--output',required=True)
     p.add_argument('--style',choices=['compact','legacy','mask'],default='mask')
-    p.add_argument('--graph-style',choices=['clean','strict'],default='clean')
+    p.add_argument('--graph-style',choices=['clean','strict','grouped','sectioned'],default='sectioned')
     p.add_argument('--mask-settings');p.add_argument('--compare-legacy',action='store_true')
     a=p.parse_args(argv);source=Path(a.source).resolve(strict=True);out=Path(a.output).resolve()
     paths=[source] if source.is_file() else sorted(x for x in source.rglob('*') if x.is_file() and x.suffix.lower()=='.psd' and x.resolve().is_relative_to(source))

@@ -4,9 +4,9 @@
 -- repository; the installer replaces the three tokens below with the local
 -- repository, Python, and bridge paths.
 
-local PSD2FUSION_REPO = [[D:\Projects\PSD2Fusion-Practical-Native-v021\repo]]
-local PSD2FUSION_PYTHON = [[D:\Projects\PSD2Fusion-Practical-Native-v021\venv\Scripts\python.exe]]
-local PSD2FUSION_BRIDGE = [[D:\Projects\PSD2Fusion-Practical-Native-v021\repo\scripts\resolve\psd2fusion_bridge.py]]
+local PSD2FUSION_REPO = [[__PSD2FUSION_REPO__]]
+local PSD2FUSION_PYTHON = [[__PSD2FUSION_PYTHON__]]
+local PSD2FUSION_BRIDGE = [[__PSD2FUSION_BRIDGE__]]
 
 AUTOMATION_MODE = false
 AUTOMATION_STATUS_FILE = nil
@@ -507,6 +507,22 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
                 error("FlowView required to preserve the generated output position.")
             end
             local x,y = flow:GetPos(added_output)
+            -- The host pasted output can be displaced by a fraction of its
+            -- row. Follow the visible, outermost source of the generated rail
+            -- while retaining the generated output's x coordinate.
+            local anchor = src
+            local seen = {}
+            while anchor ~= nil and not seen[anchor] do
+                seen[anchor] = true
+                local attrs = anchor:GetAttrs()
+                local parent = attrs and attrs.TOOLH_GroupParent
+                if parent == nil then break end
+                anchor = parent
+            end
+            if anchor ~= nil then
+                local _, rail_y = flow:GetPos(anchor)
+                if type(rail_y) == "number" then y = rail_y end
+            end
             if type(x) ~= "number" or type(y) ~= "number" then error("Pasted output position unavailable.") end
             if existing_zero:ConnectInput("Input", src) == false then error("Index 0 connection failed.") end
             local link = select(1, mediaout_link(existing_zero))
@@ -515,7 +531,7 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
             end
             if flow:SetPos(existing_zero, x, y) == false then error("Index 0 position rejected.") end
             local nx,ny = flow:GetPos(existing_zero)
-            if type(nx) ~= "number" or type(ny) ~= "number" or math.abs(nx-x)>1.35 or math.abs(ny-y)>1.35 then
+            if type(nx) ~= "number" or type(ny) ~= "number" or math.abs(nx-x)>1.35 or math.abs(ny-y)>0.02 then
                 error("Index 0 position readback differs.")
             end
             if added_output.Delete == nil or added_output:Delete() == false then error("Redundant output removal refused.") end

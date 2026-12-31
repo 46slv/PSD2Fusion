@@ -13,7 +13,7 @@ try:
 except ImportError:
     from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
 
-VERSION='psd-layout-native-6'
+VERSION='psd-layout-native-7'
 UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
 UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
 NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -55,7 +55,7 @@ def parse(s):
             # Folder annotations are not processing nodes or canvas edges.
             if reg=='Underlay':continue
             if n in nodes:raise ValueError('Duplicate tool '+n)
-            pm=re.compile(r'^'+re.escape(inner)+r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',re.M)
+            pm=re.compile(r'^'+re.escape(inner)+r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo|PipeRouterInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',re.M)
             ps=list(pm.finditer(s,start,end))
             if len(ps)!=1:raise ValueError('Expected one view position '+n)
             pos=ps[0];links=[];outs=[]
@@ -77,7 +77,7 @@ def parse(s):
     tool_table(main,None,'\t')
     if not nodes:raise ValueError('No tools')
     # Refuse a format with additional node positions outside recognized tool sections.
-    allpos=list(re.finditer(r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',s))
+    allpos=list(re.finditer(r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo|PipeRouterInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',s))
     if len(allpos)!=len(nodes):raise ValueError(f'Unparsed ViewInfo positions: {len(allpos)} != {len(nodes)}')
     return nodes,dict(scopes)
 
@@ -150,8 +150,16 @@ def _layout_scope(nodes,scope,names):
       [e for e in edges if e.source in live and e.target in live],
       reg_ids={n:nodes[n].reg for n in live},
       group_names=[n for n in live if nodes[n].reg=='GroupOperator'])
-    plan=plan_scope(None,snapshot,SemanticPolicy(),{})
-    spine=plan.backbone
+    # NodeKit's auxiliary planner can encounter a shared producer before its
+    # parent placement when a scoped PSD rail splits at a clipping section.
+    # The native directed dependency traversal below is sufficient in that case.
+    try:
+        plan=plan_scope(None,snapshot,SemanticPolicy(),{})
+        spine=plan.backbone
+        columns={n:v.column for n,v in plan.placements.items()}
+    except KeyError:
+        spine=[max(sinks,key=lambda n:(len(_ancestors([n],inc)),order[n]))]
+        columns=order
     if not spine or spine[-1] not in sinks:raise ValueError('NodeKit backbone not rooted in selected output')
     # PSD Merge Background is the accumulated cel/composite. A long Loader
     # chain must never take over that horizontal rail. Use the NodeKit-selected
@@ -199,7 +207,7 @@ def _layout_scope(nodes,scope,names):
                     return 0 if direct=='foreground' else 1 if direct=='mask' else 0
                 follows=[lanes[ch] for ch in out[n] if ch in lanes]
                 return int(round(sum(follows)/len(follows))) if follows else 0
-            staged.sort(key=lambda n:(0 if edgekind.get((n,center))=='foreground' else 1 if edgekind.get((n,center))=='mask' else 2, wanted(n),plan.placements[n].column,order[n]))
+            staged.sort(key=lambda n:(0 if edgekind.get((n,center))=='foreground' else 1 if edgekind.get((n,center))=='mask' else 2, wanted(n),columns.get(n,order[n]),order[n]))
             for n in staged:
                 desired=wanted(n);candidates=[desired]
                 for i in range(1,len(staged)+2):candidates.extend((desired+i,desired-i))
@@ -340,9 +348,17 @@ def _pack_folder_segments(nodes,names,coords,items):
     return packed,boxes
 
 
+def _generated_group_view_span(src,node,pairs):
+    """Only our generated folder GroupInfo is replaced (view data, not a tool)."""
+    start=src.rfind('ViewInfo = GroupInfo',0,node.span[0])
+    if start<0:raise ValueError('Missing group view '+node.name)
+    brace=src.index('{',start,node.span[0])
+    return start,pairs[brace]+1
+
 def _normal_layout_bytes(src,clean_annotations=False):
     nn,_=parse(src)
-    spans=[n.span for n in nn.values()]
+    pairs=_brace_pairs(src)
+    spans=[_generated_group_view_span(src,n,pairs) if n.reg=='GroupOperator' and n.name.startswith('FolderGroup') else n.span for n in nn.values()]
     if clean_annotations:
         spans += [(v['span'][0]+v['shape'].start(),v['span'][0]+v['shape'].end())
                   for v in _read_underlays(src)]
@@ -382,7 +398,35 @@ def arrange_text(src):
         def l1(p):return round(sum(abs(p[e.source][0]-p[e.target][0])/110+abs(p[e.source][1]-p[e.target][1])/33 for e in edges),4)
         before={n:nodes[n].old for n in names}
         metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'main_rail':spine,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross,'crossings_before':_cross_count(edges,before),'crossings_after':_cross_count(edges,coords),'overlapping_positions':len(names)-len(set(coords.values()))})
-    replacements=[(nodes[n].span,f'{raw[n][0]:.3f}, {raw[n][1]:.3f}') for n in nodes]+annotations
+    # Native groups otherwise auto-frame around their negative local positions;
+    # their header can clip the first producer row when expanded. Use the
+    # native GroupInfo geometry format read back from Resolve, explicit local
+    # x centered / y top-padded coordinates, and leave groups collapsed by
+    # default to avoid overlaying every ancestor/descendant on initial import.
+    sizes={}
+    for scope,names in scopes.items():
+        if scope is None or not scope.startswith('FolderGroup'):continue
+        if nodes[scope].reg!='GroupOperator':continue
+        xs=[raw[n][0] for n in names];ys=[raw[n][1] for n in names]
+        center=(min(xs)+max(xs))/2
+        width=max(xs)-min(xs)+126.
+        height=max(ys)-min(ys)+150.
+        sizes[scope]=(width,height)
+        for n in names:raw[n]=(round(raw[n][0]-center,3),round(raw[n][1]-min(ys)+65.,3))
+    pairs=_brace_pairs(src)
+    replacements=[]
+    for n,node in nodes.items():
+        x,y=raw[n]
+        if n in sizes:
+            width,height=sizes[n]
+            view=(f'ViewInfo = GroupInfo {{ Pos = {{ {x:.3f}, {y:.3f} }}, '
+                  f'Flags = {{ AllowPan = true, AutoSnap = true, RemoveRouters = true }}, '
+                  f'Size = {{ {width:.3f}, {height:.3f}, {width/2:.3f}, 24.2424 }}, '
+                  'Direction = "Horizontal", PipeStyle = "Direct", Scale = 1, Offset = { 0, 0 } }')
+            replacements.append((_generated_group_view_span(src,node,pairs),view))
+        else:
+            replacements.append((node.span,f'{x:.3f}, {y:.3f}'))
+    replacements+=annotations
     output=src
     for (a,b),new in sorted(replacements,reverse=True):output=output[:a]+new+output[b:]
     if _normal_layout_bytes(src,clean_annotations)!=_normal_layout_bytes(output,clean_annotations):
@@ -391,8 +435,8 @@ def arrange_text(src):
     if any(newnodes[n].old!=raw[n] for n in nodes):raise ValueError('Position readback mismatch')
     # Preserve the established host count for clean: Fusion expands each
     # Custom tool into four additional internal tools when imported.
-    count=len(nodes)+len(items)+(4*sum(v.reg=='Custom' for v in nodes.values()) if clean_annotations else 0)
-    return output,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'processing_nodes':len(nodes),'changed_positions':sum(raw[n]!=nodes[n].old for n in nodes),'folder_underlays':len(items),'scopes':metrics,'non_position_sha256':hashlib.sha256(_normal_layout_bytes(src,clean_annotations).encode('utf8')).hexdigest(),'position_only':True}
+    count=len(nodes)+len(items)+(4*sum(v.reg=='Custom' for v in nodes.values()) if clean_annotations or any(n.startswith(('FolderGroup','Section')) for n in nodes) else 0)
+    return output,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'processing_nodes':len(nodes),'changed_positions':sum(raw[n]!=nodes[n].old for n in nodes),'folder_underlays':len(items),'scopes':metrics,'non_position_sha256':hashlib.sha256(_normal_layout_bytes(src,clean_annotations).encode('utf8')).hexdigest(),'position_only':True,'group_view_geometry':len(sizes)}
 
 def arrange_file(source,output=None,*,version_fallback=False):
     source=Path(source).resolve(strict=True);target=Path(output) if output else source.with_name(source.stem+'-arranged.comp')

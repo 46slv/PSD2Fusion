@@ -16,7 +16,7 @@ from .assets import _raw_by_id,_children,_paste_clipped
 from . import fusion_comp as f
 from .manifest import write_manifest
 
-VERSION='0.5.3-practical-bbox'
+VERSION='0.5.4-practical-bbox'
 NATIVE_BITMAP_SETTINGS={'verified':True,'reg':'BitmapMask','image_input':'Image','channel_input':'Channel','alpha_value':'Alpha','output':'Mask'}
 EXTRA_MODES={'Darken':'Darken','Lighten':'Lighten','Linear Burn':'LinearBurn','Soft Light':'Soft Light','Hard Light':'Hard Light','Color Burn':'Color Burn','Color Dodge':'Color Dodge','Hard Mix':'HardMix','Subtract':'Difference','Divide':'Normal'}
 # Native IDs originally enumerated by PSD2Fusion; new IDs are candidates until
@@ -327,7 +327,7 @@ def _other_complete_recipe(out,source_sha,style,graph_style):
     )
 
 def convert(src,outroot,style='mask',mask_settings=None,compare_legacy=False,graph_style='clean'):
-    if graph_style not in ('clean','strict'):raise ValueError('graph_style must be clean or strict')
+    if graph_style not in ('clean','strict','grouped','sectioned'):raise ValueError('graph_style must be clean, grouped, sectioned or strict')
     src=Path(src).resolve(strict=True);outroot=Path(outroot).resolve();source_sha=sha(src);out=outroot/(src.stem+'-'+source_sha[:10]);
     if out.exists():
         if verified_existing(out,source_sha,style,graph_style):return {'status':'reused','output':str(out),'source_sha256':source_sha}
@@ -339,13 +339,13 @@ def convert(src,outroot,style='mask',mask_settings=None,compare_legacy=False,gra
         if out.exists():
             if verified_existing(out,source_sha,style,graph_style):return {'status':'reused','output':str(out),'source_sha256':source_sha}
             raise FileExistsError('Existing versioned output is incomplete or different; choose a new output folder: '+str(out))
-    if graph_style=='clean' and compare_legacy:raise ValueError('compare_legacy requires graph_style=strict so the reference uses full-canvas assets')
-    doc=parse_psd(str(src));psd=PSDImage.open(src);raw,mask_info=preflight(doc,psd);out.mkdir(parents=True,exist_ok=False);(out/'.incomplete').write_text('Incomplete until manifest and asset hashes verify',encoding='utf8');t=time.monotonic();assets,mask_paths=materialize(doc,raw,mask_info,out,graph_style)
-    if graph_style=='clean':
+    if graph_style in ('clean','grouped','sectioned') and compare_legacy:raise ValueError('compare_legacy requires graph_style=strict so the reference uses full-canvas assets')
+    doc=parse_psd(str(src));psd=PSDImage.open(src);raw,mask_info=preflight(doc,psd);out.mkdir(parents=True,exist_ok=False);(out/'.incomplete').write_text('Incomplete until manifest and asset hashes verify',encoding='utf8');t=time.monotonic();assets,mask_paths=materialize(doc,raw,mask_info,out,'clean' if graph_style in ('grouped','sectioned') else graph_style)
+    if graph_style in ('clean','grouped','sectioned'):
         from .clean_graph import CleanCompiler
-        compiler=CleanCompiler(doc,out/'PSD2Fusion.comp',mask_paths,mask_settings)
+        compiler=CleanCompiler(doc,out/'PSD2Fusion.comp',mask_paths,mask_settings,group_folders=graph_style in ('grouped','sectioned'),section_rail=graph_style=='sectioned')
     else:compiler=PracticalCompiler(doc,out/'PSD2Fusion.comp',style,mask_paths,mask_settings)
-    graph=compiler.compile();graph['clipping_recipe']='native MultiMerge and Merge In' if graph_style=='clean' else 'shared base alpha native clip stack '+style
+    graph=compiler.compile();graph['clipping_recipe']='native MultiMerge and Merge In' if graph_style in ('clean','grouped','sectioned') else 'shared base alpha native clip stack '+style
     # A private secondary reference graph uses exact same layer assets; no
     # duplicate extraction or flatten. It is never the user's primary file.
     if compare_legacy:
@@ -354,7 +354,7 @@ def convert(src,outroot,style='mask',mask_settings=None,compare_legacy=False,gra
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description='PSD→Fusion native editable conversion / batch');p.add_argument('source');p.add_argument('-o','--output',required=True);p.add_argument('--style',choices=['compact','legacy','mask'],default='mask');p.add_argument('--graph-style',choices=['clean','strict'],default='clean');p.add_argument('--mask-settings');p.add_argument('--compare-legacy',action='store_true');a=p.parse_args(argv);source=Path(a.source).resolve(strict=True);out=Path(a.output).resolve();paths=[source] if source.is_file() else sorted(p for p in source.rglob('*') if p.is_file() and p.suffix.lower()=='.psd' and p.resolve().is_relative_to(source));settings=json.loads(Path(a.mask_settings).read_text(encoding='utf8')) if a.mask_settings else None;fail=0
+    p=argparse.ArgumentParser(description='PSD→Fusion native editable conversion / batch');p.add_argument('source');p.add_argument('-o','--output',required=True);p.add_argument('--style',choices=['compact','legacy','mask'],default='mask');p.add_argument('--graph-style',choices=['clean','strict','grouped','sectioned'],default='sectioned');p.add_argument('--mask-settings');p.add_argument('--compare-legacy',action='store_true');a=p.parse_args(argv);source=Path(a.source).resolve(strict=True);out=Path(a.output).resolve();paths=[source] if source.is_file() else sorted(p for p in source.rglob('*') if p.is_file() and p.suffix.lower()=='.psd' and p.resolve().is_relative_to(source));settings=json.loads(Path(a.mask_settings).read_text(encoding='utf8')) if a.mask_settings else None;fail=0
     for src in paths:
         try:print(json.dumps(convert(src,out,a.style,settings,a.compare_legacy,a.graph_style),ensure_ascii=False),flush=True)
         except Exception as exc:fail+=1;print(json.dumps({'status':'error','source':src.name,'error':str(exc)},ensure_ascii=False),flush=True)
