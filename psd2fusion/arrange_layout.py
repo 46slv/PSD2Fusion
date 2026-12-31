@@ -13,7 +13,7 @@ try:
 except ImportError:
     from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
 
-VERSION='psd-layout-native-4'
+VERSION='psd-layout-native-5'
 UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
 UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
 NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -365,6 +365,13 @@ def arrange_text(src):
                 l,r,t,b=boxes[i];shape=item['shape'];offset=item['span'][0]
                 new=shape.group(1)+f'{(l+r)/2:.3f}, {(t+b)/2:.3f}'+shape.group(4)+f'{r-l:.3f}, {b-t:.3f}'+shape.group(7)
                 annotations.append(((offset+shape.start(),offset+shape.end()),new))
+        if clean_annotations and scope is None:
+            labels={}
+            for n,(x,y) in coords.items():
+                hits=[i for i,(l,r,t,b) in boxes.items() if l<=x<=r and t<=y<=b]
+                if len(hits)>1:raise ValueError("Ambiguous packed Underlay")
+                labels[n]=hits[0] if hits else None
+            coords=_reduce_crossings(coords,edges,spine,labels)
         raw.update(coords)
         if any(coords[a][0]>=coords[b][0] for a,b in zip(spine,spine[1:])):
             raise ValueError('Canvas rail is not left-to-right')
@@ -372,7 +379,7 @@ def arrange_text(src):
             x=[p[n][0] for n in names];y=[p[n][1] for n in names];return [round(max(x)-min(x),3),round(max(y)-min(y),3)]
         def l1(p):return round(sum(abs(p[e.source][0]-p[e.target][0])/110+abs(p[e.source][1]-p[e.target][1])/33 for e in edges),4)
         before={n:nodes[n].old for n in names}
-        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'main_rail':spine,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross,'overlapping_positions':len(names)-len(set(coords.values()))})
+        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'main_rail':spine,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross,'crossings_before':_cross_count(edges,before),'crossings_after':_cross_count(edges,coords),'overlapping_positions':len(names)-len(set(coords.values()))})
     replacements=[(nodes[n].span,f'{raw[n][0]:.3f}, {raw[n][1]:.3f}') for n in nodes]+annotations
     output=src
     for (a,b),new in sorted(replacements,reverse=True):output=output[:a]+new+output[b:]
@@ -399,6 +406,47 @@ def arrange_file(source,output=None,*,version_fallback=False):
     if not target.exists():target.write_bytes(data)
     receipt.update({'source_sha256':hashlib.sha256(raw).hexdigest(),'output_sha256':hashlib.sha256(data).hexdigest(),'source':str(source),'output':str(target)})
     return receipt
+
+def _edge_cross(e,f,coords):
+    if len({e.source,e.target,f.source,f.target})<4:return 0
+    a,b=coords[e.source],coords[e.target];c,d=coords[f.source],coords[f.target]
+    def orient(a,b,c):return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+    return int(orient(a,b,c)*orient(a,b,d)<0 and orient(c,d,a)*orient(c,d,b)<0)
+
+def _cross_count(edges,coords):
+    return sum(_edge_cross(e,f,coords) for i,e in enumerate(edges) for f in edges[i+1:])
+
+def _reduce_crossings(coords,edges,spine,labels):
+    """Swap existing slots only within a row/folder, never move the rail."""
+    result=dict(coords);groups=collections.defaultdict(list);incident=collections.defaultdict(set)
+    for n,(x,y) in coords.items():
+        if n not in spine:groups[(labels.get(n),y)].append(n)
+    for i,e in enumerate(edges):
+        incident[e.source].add(i);incident[e.target].add(i)
+    def score(affected):
+        crossing=0;wire=0.
+        for i in affected:
+            e=edges[i];a=result[e.source];b=result[e.target]
+            wire+=abs(a[0]-b[0])/110+abs(a[1]-b[1])/33
+            for j,f in enumerate(edges):
+                if i==j or (j in affected and j<i):continue
+                crossing+=_edge_cross(e,f,result)
+        return crossing,round(wire,8)
+    # Deterministic bounded passes prevent large live graphs from stalling.
+    if len(edges)>350:return result
+    for sweep in range(3):
+        changed=False
+        for group in groups.values():
+            order=sorted(group,key=lambda n:(result[n][0],n))
+            for k,a in enumerate(order):
+                for b in order[k+1:]:
+                    affected=incident[a]|incident[b]
+                    if not affected:continue
+                    before=score(affected);result[a],result[b]=result[b],result[a]
+                    if score(affected)<before:changed=True
+                    else:result[a],result[b]=result[b],result[a]
+        if not changed:break
+    return result
 
 def main(argv=None):
     p=argparse.ArgumentParser(description='PSD2Fusion layout-only arrangement')

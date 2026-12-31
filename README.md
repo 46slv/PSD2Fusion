@@ -71,3 +71,25 @@ pwsh -NoProfile -File .\scripts\install_resolve.ps1
 ```
 
 Then run Workspace > Scripts > Comp > PSD2Fusion from Resolve's Fusion page. Integration details are in `docs/resolve-integration.md`.
+
+
+### 0.5.2 clean import update
+
+- A hidden clipping stack has one owning MultiMerge layer-enable switch; the
+  final clipping matte remains active so re-enabling the layer restores its
+  clipped members.
+- The Resolve launcher uses a fresh host temporary request path instead of
+  machine-specific scratch paths. The bridge log remains available.
+- Import into an empty composition with a pre-existing unconnected MediaOut
+  reuses the original **Index 0** output and its identity. The redundant newly
+  pasted output is removed in the same Undo transaction. A connected original
+  output/non-empty composition is refused.
+- Native layout v5 reduces avoidable edge crossings by exchanging display
+  slots inside the same row and existing folder annotation. Processing data,
+  the canvas rail, and folder membership remain unchanged. Previous conversion
+  outputs are retained; retranslation selects a versioned sibling.
+- Validated in an isolated Resolve Studio 21.2.1.7 project with an existing
+  unconnected Index 0, a connected-comp refusal, and real native 5K OFF→ON→OFF
+  renders. The restored hidden output and enabled clipping reference were
+  pixel-identical. This addresses the visibility/output contract, not full
+  Photoshop/Clip Studio parity or editable native GroupOperator hierarchy.

@@ -141,7 +141,9 @@ class CleanCompiler(PracticalCompiler):
                     self.merge_count+=1;self.clip_count+=1;source=f._Source(combined)
                 name=self.name('ClipMatte',l.id);xy=self.position(1,depth)
                 self._emit(f._merge(name,original,source,'Normal',1,'PSD clipping base matte: '+self._path(l),*xy,operator='In'));self.merge_count+=1;source=f._Source(name)
-                if not self._visible_here(l):self._bypass(name)
+                # The enclosing MultiMerge LayerEnabled is the only visibility
+                # switch for the clipping base/stack. Keep the matte active so
+                # turning the layer back on restores the whole clipping chain.
                 self.clip_recipes.append({'base':l.id,'members':len(members),'recipe':'straight local stack with original base matte applied once'})
                 entries.append((l,source,l.opacity));i=j
                 if top_group:flush();self._top_underlay(l,group_start)

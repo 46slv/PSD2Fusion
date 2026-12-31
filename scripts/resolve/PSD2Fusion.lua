@@ -340,18 +340,27 @@ local function tool_reg_id(tool)
     return attrs.TOOLS_RegID, attrs.TOOLS_Name
 end
 
-local function tool_input_connected(tool)
-    local ok, connected = pcall(function()
-        local input = tool.Input
-        if input == nil then
-            return false
-        end
-        return input:GetConnectedOutput() ~= nil
+local function mediaout_link(tool)
+    local ok, input, output = pcall(function()
+        local pin = tool:FindMainInput(1)
+        if pin == nil then return nil, nil end
+        return pin, pin:GetConnectedOutput()
     end)
-    if not ok then
-        return false
+    if not ok or input == nil then
+        return nil, "Could not inspect MediaOut input."
     end
-    return connected == true
+    return {input = input, output = output}, nil
+end
+
+local function mediaout_index(tool)
+    local ok, index = pcall(function() return tonumber(tool:GetInput("Index")) end)
+    if not ok then return nil end
+    return index
+end
+
+local function tool_input_connected(tool)
+    local link, _ = mediaout_link(tool)
+    return link ~= nil and link.output ~= nil
 end
 
 -- A brand-new Resolve Fusion Composition may already contain a single
@@ -368,7 +377,12 @@ local function comp_empty_state(target_comp)
     end
     for tool, _ in pairs(snapshot.references) do
         local reg = tool_reg_id(tool)
-        if reg ~= "MediaOut" or tool_input_connected(tool) then
+        if reg ~= "MediaOut" then
+            return {empty = false, count = snapshot.count}, nil
+        end
+        local link, link_error = mediaout_link(tool)
+        if link == nil then return nil, link_error end
+        if link.output ~= nil then
             return {empty = false, count = snapshot.count}, nil
         end
     end
@@ -453,17 +467,73 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
             error("Could not snapshot current Composition after insertion: " .. safe_text(after_error))
         end
 
+        -- Resolve allocates another output index when pasting into a blank
+        -- comp that already contains MediaOut Index 0. Reuse that *only if
+        -- confirmed unconnected*, preserving its identity and moving it to
+        -- the generated output position. Remove only the newly pasted
+        -- redundant MediaOut, inside this same Undo transaction.
+        local existing_zero, added_output, added_link = nil, nil, nil
+        for tool, _ in pairs(before.references) do
+            if tool_reg_id(tool) == "MediaOut" then
+                local index = mediaout_index(tool)
+                if index == nil then error("Existing MediaOut Index unavailable.") end
+                if index == 0 then
+                    if existing_zero ~= nil then error("Ambiguous original Index 0.") end
+                    local link, why = mediaout_link(tool)
+                    if link == nil or link.output ~= nil then
+                        error(why or "Existing Index 0 is connected; refusing replacement.")
+                    end
+                    existing_zero = tool
+                end
+            end
+        end
+        for tool, _ in pairs(after.references) do
+            if not before.references[tool] and tool_reg_id(tool) == "MediaOut" then
+                local link, why = mediaout_link(tool)
+                if link == nil or link.output == nil or added_output ~= nil then
+                    error(why or "Pasted MediaOut missing connection or ambiguous.")
+                end
+                added_output, added_link = tool, link
+            end
+        end
+        if added_output == nil then error("Pasted MediaOut not found.") end
+        local removed_output = 0
+        if existing_zero ~= nil then
+            local src = assert(added_link.output:GetTool(), "Pasted output source unavailable.")
+            if before.references[src] then error("Pasted output refers to an original tool.") end
+            local frame = target_comp.CurrentFrame
+            local flow = frame and frame.FlowView or nil
+            if flow == nil or flow.GetPos == nil or flow.SetPos == nil then
+                error("FlowView required to preserve the generated output position.")
+            end
+            local x,y = flow:GetPos(added_output)
+            if type(x) ~= "number" or type(y) ~= "number" then error("Pasted output position unavailable.") end
+            if existing_zero:ConnectInput("Input", src) == false then error("Index 0 connection failed.") end
+            local link = select(1, mediaout_link(existing_zero))
+            if link == nil or link.output == nil or link.output:GetTool() ~= src then
+                error("Index 0 connection readback differs.")
+            end
+            if flow:SetPos(existing_zero, x, y) == false then error("Index 0 position rejected.") end
+            local nx,ny = flow:GetPos(existing_zero)
+            if type(nx) ~= "number" or type(ny) ~= "number" or math.abs(nx-x)>1.35 or math.abs(ny-y)>1.35 then
+                error("Index 0 position readback differs.")
+            end
+            if added_output.Delete == nil or added_output:Delete() == false then error("Redundant output removal refused.") end
+            after, after_error = snapshot_tools(target_comp)
+            if after == nil or after.references[added_output] then error(after_error or "Redundant output still present.") end
+            removed_output = 1
+        elseif mediaout_index(added_output) ~= 0 then
+            error("Pasted graph did not produce a connected MediaOut Index 0.")
+        end
+
         local identity_after = resolve_comp_state()
-        local expected_total = before.count + (tonumber(expected_nodes) or 0)
+        local expected_total = before.count + (tonumber(expected_nodes) or 0) - removed_output
         local count_ok = after.count == expected_total
         local preserved = original_tools_preserved(before, after)
         local same_identity = (AUTOMATION_MODE and comp == target_comp)
             or (identity_after.current ~= nil and identity_after.current == target_comp)
         local paste_succeeded = paste_result ~= false and paste_result ~= nil
         local changed = after.count ~= before.count or not preserved
-
-        target_comp:EndUndo(changed)
-        undo_started = false
 
         if not paste_succeeded then
             error("Fusion Paste returned " .. safe_text(paste_result) .. ".")
@@ -479,7 +549,7 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
             error("An existing tool was not preserved during insertion.")
         end
 
-        local added_mediaout_connected = false
+        local index_zero_connected = false
         local position_count = 0
         local position_samples = {}
         local flow = nil
@@ -494,11 +564,11 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
             flow = flow_value
         end
         for tool, _ in pairs(after.references) do
+            local reg, name = tool_reg_id(tool)
+            if reg == "MediaOut" and mediaout_index(tool) == 0 and tool_input_connected(tool) then
+                index_zero_connected = true
+            end
             if not before.references[tool] then
-                local reg, name = tool_reg_id(tool)
-                if reg == "MediaOut" and tool_input_connected(tool) then
-                    added_mediaout_connected = true
-                end
                 if flow ~= nil and flow.GetPos ~= nil then
                     local pos_ok, px, py = pcall(function()
                         return flow:GetPos(tool)
@@ -513,14 +583,16 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
                 end
             end
         end
-        if not added_mediaout_connected then
-            error("The pasted MediaOut tool is missing or not connected.")
+        if not index_zero_connected then
+            error("MediaOut Index 0 is missing or unconnected.")
         end
         if position_count == 0 then
             error("Could not read back FlowView positions of the inserted tools.")
         end
+        target_comp:EndUndo(changed)
+        undo_started = false
         insertion_summary = "inserted " .. tostring(after.count - before.count)
-            .. " tools; MediaOut connected; positions read " .. tostring(position_count)
+            .. " tools; MediaOut Index 0 connected; positions read " .. tostring(position_count)
             .. " [" .. table.concat(position_samples, ", ") .. "]"
     end, function(err)
         return safe_text(err)
@@ -549,6 +621,8 @@ local function insert_generated_graph(target_comp, composition_path, expected_no
                 and rolled_back ~= nil
                 and rolled_back.count == before.count
                 and original_tools_preserved(before, rolled_back)
+            local rolled_empty = select(1, comp_empty_state(target_comp))
+            rollback_verified = rollback_verified and rolled_empty ~= nil and rolled_empty.empty
             if not rollback_verified then
                 failure_detail = failure_detail .. " Rollback verification failed: " .. safe_text(undo_error)
             else
@@ -782,18 +856,17 @@ local function execute_converter(source_path, output_path, separator)
         artifacts = {composition = false, manifest = false, assets = false, complete = false},
         result = nil,
     }
-    local log_path = [[E:\CodexCache\Temp\psd2fusion-complete-20261231\oneclick-bridge.log]]
-    local request_path = [[E:\CodexCache\Temp\psd2fusion-complete-20261231\oneclick-request.json]]
-    local result_path = [[E:\CodexCache\Temp\psd2fusion-complete-20261231\oneclick-result.txt]]
-    if log_path == nil or log_path == "" or request_path == nil or request_path == ""
-        or result_path == nil or result_path == "" then
+    -- A fresh host-native temporary path keeps requests independent across
+    -- workstations and invocations. The bridge log remains readable after
+    -- completion (especially on failure); request/result are ephemeral.
+    local request_path = os.tmpname()
+    if request_path == nil or request_path == "" then
         evidence.stderr = "Could not allocate temporary bridge files."
         return false, evidence.stderr, evidence
     end
-    -- os.tmpname() may create the files; remove them before writing/redirection.
-    pcall(function() os.remove(log_path) end)
-    pcall(function() os.remove(request_path) end)
-    pcall(function() os.remove(result_path) end)
+    local log_path = request_path .. ".bridge.log"
+    local result_path = request_path .. ".result.txt"
+    evidence.log_path = log_path
 
     local request_ok, request_error = write_request(request_path, source_path, output_path, result_path)
     if not request_ok then
@@ -1087,7 +1160,7 @@ local function main(state)
         tool_count_after = snap.count
         for tool, _ in pairs(snap.references) do
             local reg, _ = tool_reg_id(tool)
-            if reg == "MediaOut" and tool_input_connected(tool) then
+            if reg == "MediaOut" and mediaout_index(tool) == 0 and tool_input_connected(tool) then
                 mediaout_connected = true
             end
         end

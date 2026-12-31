@@ -61,6 +61,7 @@ class CleanGraphTests(unittest.TestCase):
         self.assertEqual(len(nodes),len({node.old for node in nodes.values()}))
         scope=receipt["scopes"][0]
         self.assertTrue(scope["main_rail_same_y"])
+        self.assertLessEqual(scope["crossings_after"],scope["crossings_before"])
         rail=scope["main_rail"]
         self.assertEqual(rail[-1],"MediaOut1")
         self.assertTrue(all(nodes[a].old[0]<nodes[b].old[0] for a,b in zip(rail,rail[1:])))
@@ -125,13 +126,25 @@ class CleanGraphTests(unittest.TestCase):
         self.assertEqual(layer.asset_bbox,(0,1,17,17))
 
 
-    def test_hidden_clip_base_disables_matte_and_outer_entry(self):
+    def test_hidden_clip_base_uses_one_outer_visibility_switch(self):
         a=SemanticLayer('a'*16,'hiddenbase',kind='pixel',asset_path='a.png',visible=False,effective_visible=False,clipping_members=['b'*16])
         b=SemanticLayer('b'*16,'member',kind='pixel',asset_path='b.png',clipping_base_id=a.id)
         graph=self.compile([a,b],[ClippingChain(a.id,[b.id])])
         matte=re.search(r'ClipMatte01_hiddenbase = Merge \{(.*?)\n\t\},',graph,re.S)
-        self.assertIsNotNone(matte);self.assertIn('PassThrough = true',matte.group(1))
+        self.assertIsNotNone(matte);self.assertNotIn('PassThrough = true',matte.group(1))
         self.assertIn('LayerEnabled1 = Input { Value = 0',graph)
+
+    def test_hidden_folder_clipping_chain_restores_with_one_parent_switch(self):
+        base_id="c"*16
+        leaf=SemanticLayer("a"*16,"locally on",kind="pixel",asset_path="a.png",parent_id=base_id,effective_visible=False)
+        base=SemanticGroup(base_id,"hidden folder",visible=False,effective_visible=False,children=[leaf],clipping_members=["b"*16])
+        clip=SemanticLayer("b"*16,"color clip",kind="pixel",asset_path="b.png",clipping_base_id=base.id)
+        graph=self.compile([base,clip],[ClippingChain(base.id,[clip.id])])
+        matte=re.search(r'ClipMatte01_hidden_folder = Merge \{(.*?)\n\t\},',graph,re.S)
+        self.assertIsNotNone(matte)
+        self.assertNotIn("PassThrough = true",matte.group(1))
+        self.assertIn('LayerEnabled1 = Input { Value = 0',graph)
+        self.assertIn('LayerEnabled1 = Input { Value = 1',graph)
 
     def test_effective_hidden_clip_member_bypasses_at_owning_scope(self):
         a=SemanticLayer('a'*16,'base',kind='pixel',asset_path='a.png',clipping_members=['b'*16])
