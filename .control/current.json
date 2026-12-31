@@ -1,0 +1,180 @@
+{
+  "$schema": "./state.schema.json",
+  "schema_version": 1,
+  "program_id": "PSD2FUSION-COMPOSITING-PARITY",
+  "status": "done",
+  "updated_date": "2026-09-05",
+  "baseline": {
+    "repository": "46slv/PSD2Fusion",
+    "default_branch": "main",
+    "starting_head": "3ee00bfdb52f7f15a644c98a43bf9de723374d45",
+    "claim": "FIRST_USABLE structure exists; Fusion/reference pixel parity is unverified"
+  },
+  "reference_case": {
+    "case_id": "REAL-A-20260812",
+    "psd_path_windows": "D:\\Downloads\\a.psd",
+    "reference_png_path_windows": "D:\\Downloads\\20260812.png",
+    "read_only": true,
+    "commit_inputs_or_full_renders": false,
+    "identity_status": "verified",
+    "normalization_status": "verified",
+    "psd_sha256": "574d8a6511b2aabe744835d81ed76c8fc8ffd0c9c5678f3359e8eda10f9174db",
+    "reference_png_sha256": "91ff8daef941b3d9052497190fdc8aa6f4d56ba524c8d912cf011b6818535f54"
+  },
+  "active_task_id": "PARITY-007",
+  "task_contract": ".control/CURRENT_GOAL.md",
+  "tasks": [
+    {
+      "id": "PARITY-001",
+      "status": "done",
+      "requires": [],
+      "verification": "pass",
+      "branch": "codex/parity-001",
+      "commit": "20e4bd0df77bd2d1fe2c041f70bdf27471738f29",
+      "evidence": [
+        ".control/evidence/PARITY-001/20260902-132200/summary.json"
+      ]
+    },
+    {
+      "id": "PARITY-002",
+      "status": "done",
+      "requires": [
+        "PARITY-001"
+      ],
+      "verification": "pass",
+      "branch": "codex/parity-002",
+      "commit": "542ef549056259f73310dc062d502de05d13d038",
+      "evidence": [
+        ".control/evidence/PARITY-002/20260902-140000/summary.json"
+      ]
+    },
+    {
+      "id": "PARITY-003",
+      "status": "done",
+      "requires": [
+        "PARITY-002"
+      ],
+      "verification": "pass",
+      "branch": "codex/parity-003",
+      "commit": "2979e657959fe0b7bf7f271cf7d3d09d1a8e369a",
+      "evidence": [
+        ".control/evidence/PARITY-003/20260902-161254/summary.json"
+      ]
+    },
+    {
+      "id": "PARITY-004",
+      "status": "done",
+      "requires": [
+        "PARITY-003"
+      ],
+      "verification": "pass",
+      "branch": "codex/parity-004",
+      "commit": "2f398be9f867e0bf048faf1ebe3bb65fe532aad7",
+      "evidence": [
+        ".control/evidence/PARITY-004/20260902-170000/summary.json",
+        ".control/evidence/PARITY-004/20260902-174500/verifier.json",
+        ".control/evidence/PARITY-004/20260902-182424/summary.json",
+        ".control/evidence/PARITY-004/20260902-182424/verifier.json",
+        ".control/evidence/PARITY-004/20260902-192107/summary.json",
+        ".control/evidence/PARITY-004/20260902-192107/verifier.json",
+        ".control/evidence/PARITY-004/20260902-p401/summary.json",
+        ".control/evidence/PARITY-004/20260902-p401/verifier.json",
+        ".control/evidence/PARITY-004/20260902-p402/summary.json",
+        ".control/evidence/PARITY-004/20260902-p402/verifier.json",
+        ".control/evidence/PARITY-004/20260902-p407/summary.json",
+        ".control/evidence/PARITY-004/20260902-p403-p407/summary.json",
+        ".control/evidence/PARITY-004/20260902-p403-p407/verifier.json",
+        ".control/evidence/PARITY-004/20260902-p408/summary.json",
+        ".control/evidence/PARITY-004/20260902-p408/verifier.json",
+        ".control/evidence/PARITY-004/20260903-p4-png-contract/summary.json",
+        ".control/evidence/PARITY-004/20260903-p4-host-pixel-chbool/summary.json",
+        ".control/evidence/PARITY-004/20260903-group-operator-contract/decision.md",
+        ".control/evidence/PARITY-004/20260903-p408-96112d5/summary.json",
+        ".control/evidence/PARITY-004/20260903-saver-artifact-blocker/summary.json",
+        ".control/evidence/PARITY-004/20260903-sol-host-pixel-diagnostic/decision.json",
+        ".control/evidence/PARITY-004/20260904-fusion-artifact-acquisition/summary.json",
+        ".control/evidence/PARITY-004/20260904-photoshop-oracle-unavailable/summary.json",
+        ".control/evidence/PARITY-004/20260904-operator-pixel-contract/decision.json",
+        ".control/evidence/PARITY-004/20260904-p409-offline-prep/summary.json",
+        ".control/evidence/PARITY-004/20260904-offline-prep-verifier/verifier.json",
+        ".control/evidence/PARITY-004/20260904-fusion-boundary-diagnostic/summary.json",
+        ".control/evidence/PARITY-004/20260904-p409-real-baseline/summary.json",
+        ".control/evidence/PARITY-004/20260904-ld-clamp-experiment/summary.json",
+        ".control/evidence/PARITY-004/20260904-fresh-verifier/verifier.json",
+        ".control/evidence/PARITY-004/20260904-ld-late-clamp/summary.json",
+        ".control/evidence/PARITY-004/20260904-ld-late-clamp/verifier.json",
+        ".control/evidence/PARITY-004/20260904-integrated-ldlate/summary.json",
+        ".control/evidence/PARITY-004/20260904-parity004-closure/verifier.json"
+      ]
+    },
+    {
+      "id": "PARITY-005",
+      "status": "done",
+      "requires": [
+        "PARITY-004"
+      ],
+      "verification": "pass",
+      "branch": "codex/parity-005",
+      "commit": "d382a1ab606b7aa9d4c90bafa13e1d2850e0add5",
+      "evidence": [
+        ".control/evidence/PARITY-005/20260905-p500-p502-s0/summary.json",
+        ".control/evidence/PARITY-005/20260905-p503-p517-s1/summary.json",
+        ".control/evidence/PARITY-005/20260905-p504-matrix/summary.json",
+        ".control/evidence/PARITY-005/20260905-p504-matrix/p504_matrix.json",
+        ".control/evidence/PARITY-005/20260905-p505-discrimination/summary.json",
+        ".control/evidence/PARITY-005/20260905-p506-control/summary.json",
+        ".control/evidence/PARITY-005/20260905-p507-p509-fallback/summary.json",
+        ".control/evidence/PARITY-005/20260905-p510-p511-order-alpha/summary.json",
+        ".control/evidence/PARITY-005/20260905-p512-p513-groups/summary.json",
+        ".control/evidence/PARITY-005/20260905-p514-p516-nested-groupbase/summary.json",
+        ".control/evidence/PARITY-005/20260905-p518-decision/decision.md",
+        ".control/evidence/PARITY-005/20260905-p519-p521-failclosed/summary.json",
+        ".control/evidence/PARITY-005/20260905-p522-verifier/verifier.json",
+        ".control/evidence/PARITY-005/20260905-p523-guard/summary.json"
+      ]
+    },
+    {
+      "id": "PARITY-006",
+      "status": "done",
+      "requires": [
+        "PARITY-004"
+      ],
+      "verification": "pass",
+      "branch": "codex/parity-006",
+      "commit": "2bd99781fdf98e15b27d734549f39b36b2889840",
+      "evidence": [
+        ".control/evidence/PARITY-006/20260905-p600-p601-baseline/summary.json",
+        ".control/evidence/PARITY-006/20260905-p602-host-incident/summary.json",
+        ".control/evidence/PARITY-006/20260905-p602r-fresh-render/summary.json",
+        ".control/evidence/PARITY-006/20260905-p603-compare/summary.json",
+        ".control/evidence/PARITY-006/20260905-p604-inventory/summary.json",
+        ".control/evidence/PARITY-006/20260905-p605-closeout/summary.json",
+        ".control/evidence/PARITY-006/20260905-p621-verifier/verifier.json",
+        ".control/evidence/PARITY-006/20260905-p622-guard/summary.json",
+        ".control/evidence/PARITY-006/20260905-p623-c01-linkage/summary.json"
+      ]
+    },
+    {
+      "id": "PARITY-007",
+      "status": "awaiting_verification",
+      "requires": [
+        "PARITY-005",
+        "PARITY-006"
+      ],
+      "verification": "pass",
+      "branch": "codex/parity-007",
+      "commit": "d51a971ac7e61aea7bd08f4f672c1810f2d361d2",
+      "evidence": [
+        ".control/evidence/PARITY-007/20260905-p700-cleanenv/summary.json",
+        ".control/evidence/PARITY-007/20260905-p701-static/summary.json",
+        ".control/evidence/PARITY-007/20260905-p702-regen/summary.json",
+        ".control/evidence/PARITY-007/20260905-p703-host-compare/compare.json",
+        ".control/evidence/PARITY-007/20260905-p703-host-proof/summary.json",
+        ".control/evidence/PARITY-007/20260905-p704-semantic-audit/summary.json",
+        ".control/evidence/PARITY-007/20260905-p705-falsepass/summary.json",
+        ".control/evidence/PARITY-007/20260905-p706-verifier/verifier.json"
+      ]
+    }
+  ],
+  "transition_rule": "Worker submits awaiting_verification; a fresh verifier PASS is required before done or advancing active_task_id."
+}

@@ -1,0 +1,284 @@
+
+"""PSD2Fusion layout-only adapter for its generated .comp grammar.
+
+Uses the user's ResolveNodeKit group-local semantic planner for the canvas
+backbone, then packs collapsed PSD layer/matte branches into compact lanes.
+Never executes Lua or edits Fusion processing data.
+"""
+from __future__ import annotations
+import argparse, collections, dataclasses, hashlib, json, re
+from pathlib import Path
+try:
+    from .nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
+except ImportError:
+    from nodekit_semantic import SemanticEdge, SemanticPolicy, build_snapshot, plan_scope
+
+VERSION='psd-layout-native-2'
+UPSTREAM_COMMIT='fa941c6ea81685af0bd4e5f3472aedc9fb19acb7'
+UPSTREAM_BLOB='59445aef319f4bdc1e38aca70af11aa405f55922'
+NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
+SOURCE=re.compile(r'SourceOp\s*=\s*"([A-Za-z_]\w*)"')
+TOKENS=re.compile(r'"(?:\\.|[^"\\])*"|[{}]')
+
+@dataclasses.dataclass
+class Node:
+    name:str; reg:str; parent:str|None; old:tuple[float,float]
+    span:tuple[int,int]; outputs:list[str]; inputs:list[tuple[str,str]]
+
+def _brace_pairs(s):
+    pairs={}; stack=[]
+    for m in TOKENS.finditer(s):
+        x=m.group()
+        if x=='{':stack.append(m.start())
+        elif x=='}':
+            if not stack:raise ValueError('Unbalanced composition braces')
+            pairs[stack.pop()]=m.start()
+    if stack:raise ValueError('Unbalanced composition braces')
+    return pairs
+
+def parse(s):
+    """Parse only the generated format; edit offsets are exclusively ViewInfo.Pos."""
+    pairs=_brace_pairs(s);nodes={};scopes=collections.defaultdict(list)
+    def section(start,end,indent,key):
+        pat=re.compile(r'^'+re.escape(indent+key)+r'\s*=\s*(?:ordered\(\)\s*)?\{',re.M)
+        hits=list(pat.finditer(s,start,end))
+        if len(hits)>1:raise ValueError('Ambiguous section '+key)
+        if not hits:return None
+        a=hits[0].end()-1;b=pairs[a]
+        if b>end:raise ValueError('Malformed section '+key)
+        return a,b
+    def tool_table(tab,parent,indent):
+        a,b=tab;toolindent=indent+'\t'
+        pat=re.compile(r'^'+re.escape(toolindent)+r'([A-Za-z_]\w*)\s*=\s*([A-Za-z_][\w.]*)\s*\{',re.M)
+        for m in pat.finditer(s,a+1,b):
+            n,reg=m.group(1),m.group(2);start=m.end()-1;end=pairs[start];inner=toolindent+'\t'
+            if n in nodes:raise ValueError('Duplicate tool '+n)
+            pm=re.compile(r'^'+re.escape(inner)+r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',re.M)
+            ps=list(pm.finditer(s,start,end))
+            if len(ps)!=1:raise ValueError('Expected one view position '+n)
+            pos=ps[0];links=[];outs=[]
+            ins=section(start,end,inner,'Inputs')
+            if ins:
+                ip=re.compile(r'^'+re.escape(inner+'\t')+r'(?:([A-Za-z_]\w*)|\["([^"]+)"\])\s*=\s*(?:Input|InstanceInput)\s*\{',re.M)
+                for im in ip.finditer(s,ins[0]+1,ins[1]):
+                    ia=im.end()-1;ib=pairs[ia]
+                    for so in SOURCE.findall(s,ia,ib):
+                        links.append((so,im.group(1) or im.group(2)))
+            os=section(start,end,inner,'Outputs')
+            if os:outs=SOURCE.findall(s,os[0],os[1])
+            node=Node(n,reg,parent,(float(pos.group(1)),float(pos.group(2))),(pos.start(1),pos.end(2)),outs,links)
+            nodes[n]=node;scopes[parent].append(n)
+            sub=section(start,end,inner,'Tools')
+            if sub:tool_table(sub,n,inner)
+    main=section(0,len(s),'\t','Tools')
+    if not main:raise ValueError('Not a generated Composition Tools table')
+    tool_table(main,None,'\t')
+    if not nodes:raise ValueError('No tools')
+    # Refuse a format with additional node positions outside recognized tool sections.
+    allpos=list(re.finditer(r'ViewInfo\s*=\s*(?:OperatorInfo|GroupInfo|StickyNoteInfo)\s*\{\s*Pos\s*=\s*\{\s*('+NUMBER+r')\s*,\s*('+NUMBER+r')\s*\}',s))
+    if len(allpos)!=len(nodes):raise ValueError(f'Unparsed ViewInfo positions: {len(allpos)} != {len(nodes)}')
+    return nodes,dict(scopes)
+
+def _edge_kind(pin):
+    p=pin.lower()
+    if p=='background':return 'background'
+    if p=='foreground':return 'foreground'
+    if 'mask' in p or 'matte' in p:return 'mask'
+    return 'other'
+
+def _scope_graph(nodes,names):
+    own=set(names);edges=[];inc={n:[] for n in names};out={n:[] for n in names}
+    def project(n):
+        # A generated .comp can link directly to a descendant inside a
+        # GroupOperator. The visible parent scope must treat that dependency as
+        # the group box, never misclassify a live group as disconnected.
+        while n in nodes and n not in own:
+            n=nodes[n].parent
+        return n if n in own else None
+    pairs={}
+    for t,node in nodes.items():
+        dst=project(t)
+        if not dst:continue
+        for source,pin in node.inputs:
+            src=project(source)
+            if src and src!=dst:
+                k=_edge_kind(pin);pair=(src,dst)
+                # Prefer the direct recipient's explicit Background/FG/mask;
+                # otherwise retain the bridge kind only for layout planning.
+                priority=2 if t==dst else 1
+                existing=pairs.get(pair)
+                if not existing or priority>existing[1]:pairs[pair]=(k,priority)
+    for (src,dst),(kind,_) in pairs.items():
+        edges.append(SemanticEdge(src,dst,kind));inc[dst].append(src);out[src].append(dst)
+    return edges,inc,out
+
+def _ancestors(sinks,inc):
+    x=set();q=list(sinks)
+    while q:
+        n=q.pop()
+        if n in x:continue
+        x.add(n);q.extend(inc[n])
+    return x
+
+def _component_layout(parts, inc, out, original_order):
+    rem=set(parts);comp=[]
+    while rem:
+        seed=min(rem,key=original_order.get);q=[seed];found=set()
+        while q:
+            n=q.pop()
+            if n in found:continue
+            found.add(n);q.extend(x for x in inc[n]+out[n] if x in rem)
+        rem-=found;comp.append(found)
+    return comp
+
+def _layout_scope(nodes,scope,names):
+    edges,inc,out=_scope_graph(nodes,names);order={n:i for i,n in enumerate(names)}
+    sinks=[n for n in names if nodes[n].reg.lower() in ('mediaout','saver')]
+    if scope is not None:
+        explicit=[n for n in nodes[scope].outputs if n in names]
+        if explicit:sinks=explicit
+    if not sinks:
+        outputs=[n for n in names if not out[n]]
+        sinks=[max(outputs,key=lambda n:(len(_ancestors([n],inc)),order[n]))] if outputs else []
+    if not sinks:raise ValueError('No reachable output in '+str(scope))
+    live=_ancestors(sinks,inc)
+    # A scope-local pure NodeKit semantic planner is reused exactly to identify
+    # horizontal canvas path. Detached hidden PSD branches cannot become backbone.
+    snapshot=build_snapshot([n for n in names if n in live],
+      [e for e in edges if e.source in live and e.target in live],
+      reg_ids={n:nodes[n].reg for n in live},
+      group_names=[n for n in live if nodes[n].reg=='GroupOperator'])
+    plan=plan_scope(None,snapshot,SemanticPolicy(),{})
+    spine=plan.backbone
+    if not spine or spine[-1] not in sinks:raise ValueError('NodeKit backbone not rooted in selected output')
+    # PSD Merge Background is the accumulated cel/composite. A long Loader
+    # chain must never take over that horizontal rail. Use the NodeKit-selected
+    # path where it agrees, and constrain receiver choice at native Merge.
+    # ApplyPixelMask is the documented exception: Merge(In) foreground is the
+    # censored artwork; background is its mask.
+    preferred={b:a for a,b in zip(spine,spine[1:])}
+    here=spine[-1];rev=[here]
+    while inc[here]:
+        n=nodes[here];ps=[(e.source,e.kind) for e in edges if e.target==here]
+        pin='foreground' if n.name.startswith('ApplyPixelMask') else 'background' if n.reg in ('Merge','ChannelBoolean') else 'other'
+        direct=[a for a,p in ps if p.lower()==pin]
+        nxt=direct[0] if direct else preferred.get(here)
+        if nxt not in inc[here]:
+            nxt=max(inc[here],key=lambda a:(len(_ancestors([a],inc)),-order[a]))
+        if nxt in rev:raise ValueError('Cycle on canvas rail')
+        rev.append(nxt);here=nxt
+    spine=list(reversed(rev))
+    spine_set=set(spine);owner={};edgekind={(e.source,e.target):e.kind for e in edges}
+    def claim(n,center):
+        if n in spine_set or n in owner:return
+        owner[n]=center
+        for p in inc[n]:claim(p,center)
+    for n in spine:
+        for p in inc[n]:claim(p,n)
+    if set(owner)|spine_set!=live:raise ValueError('Unexpected reachable component not assigned')
+    positions={};cursor=0.0;cross=0
+    for center in spine:
+        home={n for n in owner if owner[n]==center};rank={};lanes={}
+        def height(n,active=None):
+            if n in rank:return rank[n]
+            active=set() if active is None else active
+            if n in active:raise ValueError('Cycle')
+            children=[x for x in out[n] if x in home]
+            rank[n]=max([1 if center in out[n] else 0]+[1+height(v,active|{n}) for v in children])
+            if rank[n]<1:rank[n]=1
+            return rank[n]
+        for n in home:height(n)
+        for h in sorted(set(rank.values())):
+            staged=[n for n in home if rank[n]==h]
+            used=set()
+            def wanted(n):
+                direct=edgekind.get((n,center),'')
+                if h==1:
+                    return 0 if direct=='foreground' else 1 if direct=='mask' else 0
+                follows=[lanes[ch] for ch in out[n] if ch in lanes]
+                return int(round(sum(follows)/len(follows))) if follows else 0
+            staged.sort(key=lambda n:(0 if edgekind.get((n,center))=='foreground' else 1 if edgekind.get((n,center))=='mask' else 2, wanted(n),plan.placements[n].column,order[n]))
+            for n in staged:
+                desired=wanted(n);candidates=[desired]
+                for i in range(1,len(staged)+2):candidates.extend((desired+i,desired-i))
+                lane=next(x for x in candidates if x not in used)
+                used.add(lane);lanes[n]=lane
+        lo=min([0]+list(lanes.values()));hi=max([0]+list(lanes.values()))
+        # Each lane is one visible node-width plus separation. Rail anchors
+        # remain at y=0; rank counts producer distance so inputs run downward.
+        x=cursor-lo*1.65
+        positions[center]=(x,0.0)
+        for n in home:positions[n]=(x+lanes[n]*1.65,-rank[n]*2.15)
+        cursor=x+hi*1.65+2.15
+    for e in edges:
+        if e.source in owner and e.target in owner and owner[e.source]!=owner[e.target]:cross+=1
+    # Detached hidden layers remain visible/editable as separate lower components.
+    # Use the existing graph adjacency; topological order per disconnected cluster.
+    dx=0.0;dy=3.0;row_height=0.0
+    for comp in _component_layout(set(names)-live,inc,out,order):
+        levels={};pending=set(comp)
+        while pending:
+            ready=sorted((n for n in pending if not any(p in pending for p in inc[n])),key=order.get)
+            if not ready:raise ValueError('Detached cycle')
+            for n in ready:levels[n]=max([levels[p]+1 for p in inc[n] if p in levels] or [0]);pending.remove(n)
+        bylevel=collections.defaultdict(list)
+        for n in sorted(comp,key=order.get):bylevel[levels[n]].append(n)
+        width=(max(levels.values())+1)*1.85;height=max(map(len,bylevel.values()))*2.15
+        if dx and dx+width>max(cursor,12.0):dx=0;dy+=max(3.,row_height+1);row_height=0.0
+        for level,row in bylevel.items():
+            for i,n in enumerate(row):positions[n]=(dx+level*1.85,dy+i*2.15)
+        dx+=width+2.15;row_height=max(row_height,height)
+    if set(positions)!=set(names) or len(set(positions.values()))!=len(names):raise ValueError('Missing/overlapping placements')
+    # Real CDS calibration: serialized Fusion x spacing 110 per flow grid,
+    # y 33 per flow grid; 55/16.17 are the measured half-node offsets.
+    raw={n:(round(55+px*110,3),round(16.17+py*33,3)) for n,(px,py) in positions.items()}
+    return raw,spine,edges,cross
+
+def arrange_text(src):
+    # Folder underlays are sized against compiler positions. Moving children
+    # without moving and resizing their enclosing underlay would mislead users.
+    if re.search(r'^\s*[A-Za-z_]\w*\s*=\s*Underlay\s*\{',src,re.M):
+        count=len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*\{',src,re.M))
+        if not count:raise ValueError('No top-level tools in flat composition')
+        # Fusion instantiates four default LUTBezier modifiers per Custom
+        # tool when pasted, and GetToolList(false) includes those modifiers.
+        # The launcher checks the live count before accepting the insertion.
+        count+=4*len(re.findall(r'^\t\t[A-Za-z_]\w*\s*=\s*Custom\s*\{',src,re.M))
+        return src,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':count,'changed_positions':0,'scopes':[],'non_position_sha256':hashlib.sha256(src.encode('utf8')).hexdigest(),'position_only':True}
+    nodes,scopes=parse(src);raw={};metrics=[]
+    for scope,names in scopes.items():
+        coords,spine,edges,cross=_layout_scope(nodes,scope,names);raw.update(coords)
+        def size(p):
+            x=[p[n][0] for n in names];y=[p[n][1] for n in names];return [round(max(x)-min(x),3),round(max(y)-min(y),3)]
+        def l1(p):return round(sum(abs(p[e.source][0]-p[e.target][0])/110+abs(p[e.source][1]-p[e.target][1])/33 for e in edges),4)
+        before={n:nodes[n].old for n in names}
+        metrics.append({'scope':scope,'nodes':len(names),'edges':len(edges),'backbone':len(spine),'main_rail_same_y':len({coords[n][1] for n in spine})==1,'before_span':size(before),'after_span':size(coords),'wire_L1_before':l1(before),'wire_L1_after':l1(coords),'shared_cross_branch_edges':cross})
+    replacements=[(nodes[n].span,raw[n]) for n in nodes]
+    output=src
+    for (a,b),(x,y) in sorted(replacements,reverse=True):output=output[:a]+f'{x:.3f}, {y:.3f}'+output[b:]
+    # The strongest gate: after masking position number ranges, every remaining
+    # byte (including media path, parameter values, groups, connections) must match.
+    def normalize(s):
+        nn,_=parse(s)
+        for a,b in sorted((n.span for n in nn.values()),reverse=True):s=s[:a]+'<POS>'+s[b:]
+        return s
+    if normalize(src)!=normalize(output):raise ValueError('Non-position content was altered')
+    newnodes,_=parse(output)
+    if any(newnodes[n].old!=raw[n] for n in nodes):raise ValueError('Position readback mismatch')
+    return output,{'layout_version':VERSION,'nodekit_commit':UPSTREAM_COMMIT,'nodes':len(nodes),'changed_positions':sum(raw[n]!=nodes[n].old for n in nodes),'scopes':metrics,'non_position_sha256':hashlib.sha256(normalize(src).encode('utf8')).hexdigest(),'position_only':True}
+
+def arrange_file(source,output=None):
+    source=Path(source).resolve(strict=True);target=Path(output) if output else source.with_name(source.stem+'-arranged.comp')
+    if target.resolve()==source:raise ValueError('Refusing source overwrite')
+    raw=source.read_bytes();src=raw.decode('utf8');new,receipt=arrange_text(src);data=new.encode('utf8')
+    if target.exists() and target.read_bytes()!=data:raise FileExistsError('Existing different layout: '+str(target))
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if not target.exists():target.write_bytes(data)
+    receipt.update({'source_sha256':hashlib.sha256(raw).hexdigest(),'output_sha256':hashlib.sha256(data).hexdigest(),'source':str(source),'output':str(target)})
+    return receipt
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description='PSD2Fusion layout-only arrangement')
+    p.add_argument('source');p.add_argument('-o','--output');a=p.parse_args(argv)
+    print(json.dumps(arrange_file(a.source,a.output),ensure_ascii=False));return 0
+if __name__=='__main__':raise SystemExit(main())
