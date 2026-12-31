@@ -824,7 +824,7 @@ local function execute_converter(source_path, output_path, separator)
     end)
     local log_text = read_file(log_path)
     local result_text = read_file(result_path)
-    pcall(function() os.remove(log_path) end)
+    -- Keep log_path: the bridge log is the only durable failure record.
     pcall(function() os.remove(request_path) end)
     pcall(function() os.remove(result_path) end)
     evidence.stderr = trim_detail(log_text, 1400)

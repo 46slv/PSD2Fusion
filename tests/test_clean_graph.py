@@ -93,4 +93,45 @@ class CleanGraphTests(unittest.TestCase):
             with Image.open(root/assets[layer.id]['path']) as im:self.assertEqual(im.size,(17,16))
         self.assertEqual(layer.asset_bbox,(0,1,17,17))
 
+    def test_hidden_clip_base_disables_members(self):
+        a=SemanticLayer('a'*16,'hiddenbase',kind='pixel',asset_path='a.png',visible=False,effective_visible=False,clipping_members=['b'*16])
+        b=SemanticLayer('b'*16,'member',kind='pixel',asset_path='b.png',clipping_base_id='a'*16)
+        graph=self.compile([a,b],[ClippingChain('a'*16,['b'*16])])
+        matte=re.search(r'ClipMatte01_hiddenbase = Merge \{(.*?)\n\t\},',graph,re.S)
+        self.assertIsNotNone(matte);self.assertIn('PassThrough = true',matte.group(1))
+    def test_clipped_nonnormal_member_blends_in_straight_rgb(self):
+        a=SemanticLayer('a'*16,'base',kind='pixel',asset_path='a.png',clipping_members=['b'*16])
+        b=SemanticLayer('b'*16,'burn',kind='pixel',asset_path='b.png',blend='Linear Burn',clipping_base_id='a'*16)
+        graph=self.compile([a,b],[ClippingChain('a'*16,['b'*16])])
+        self.assertIn('ClipMemberSt',graph);self.assertIn('ClipMemberCo',graph)
+        self.assertIn('"LinearBurn"',graph);self.assertNotIn('ProcessAlpha = Input { Value = 0',graph)
+    def test_clipped_normal_member_keeps_alpha_compositing(self):
+        a=SemanticLayer('a'*16,'base',kind='pixel',asset_path='a.png',clipping_members=['b'*16])
+        b=SemanticLayer('b'*16,'soft',kind='pixel',asset_path='b.png',clipping_base_id='a'*16)
+        graph=self.compile([a,b],[ClippingChain('a'*16,['b'*16])])
+        self.assertNotIn('ProcessAlpha = Input { Value = 0',graph);self.assertNotIn('ClipMemberSt',graph)
+
+    def test_group_clip_base_after_pixel_uses_accumulated_matte(self):
+        p=SemanticLayer('p'*16,'pix',kind='pixel',asset_path='p.png')
+        e=SemanticLayer('e'*16,'eye',kind='pixel',asset_path='e.png',parent_id='g'*16)
+        g=SemanticGroup('g'*16,'grp',children=[e],clipping_members=['m'*16])
+        m=SemanticLayer('m'*16,'member',kind='pixel',asset_path='m.png',clipping_base_id='g'*16)
+        graph=self.compile([p,g,m],[ClippingChain('g'*16,['m'*16])])
+        matte=re.search(r'ClipMatte\w* = Merge \{(.*?)\n\t\},',graph,re.S)
+        self.assertIsNotNone(matte)
+        bg=re.search(r'Background = Input \{ SourceOp = "(\w+)"',matte.group(1)).group(1)
+        stack=re.search(re.escape(bg)+r' = MultiMerge \{(.*?)\n\t\},',graph,re.S)
+        self.assertIsNotNone(stack);self.assertIn('LayerName1 = Input { Value = "grp"',stack.group(1));self.assertIn('SourceOp = "MM01_pix"',stack.group(1))
+    def test_group_clip_base_after_group_keeps_group_matte(self):
+        e1=SemanticLayer('e'*16,'eye',kind='pixel',asset_path='e.png',parent_id='h'*16)
+        h=SemanticGroup('h'*16,'prev',children=[e1])
+        e=SemanticLayer('f'*16,'eye2',kind='pixel',asset_path='f.png',parent_id='g'*16)
+        g=SemanticGroup('g'*16,'grp',children=[e],clipping_members=['m'*16])
+        m=SemanticLayer('m'*16,'member',kind='pixel',asset_path='m.png',clipping_base_id='g'*16)
+        graph=self.compile([h,g,m],[ClippingChain('g'*16,['m'*16])])
+        matte=re.search(r'ClipMatte\w* = Merge \{(.*?)\n\t\},',graph,re.S)
+        self.assertIsNotNone(matte)
+        bg=re.search(r'Background = Input \{ SourceOp = "(\w+)"',matte.group(1)).group(1)
+        self.assertTrue(bg.endswith('_eye2'),bg)
+
 if __name__=='__main__':unittest.main()
