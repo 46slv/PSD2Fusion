@@ -26,6 +26,7 @@ TOKENS=re.compile(r'"(?:\\.|[^"\\])*"|[{}]')
 class Node:
     name:str; reg:str; parent:str|None; old:tuple[float,float]
     span:tuple[int,int]; outputs:list[str]; inputs:list[tuple[str,str]]
+    audit:dict|None=None
 
 def _brace_pairs(s):
     pairs={}; stack=[]
@@ -38,7 +39,7 @@ def _brace_pairs(s):
     if stack:raise ValueError('Unbalanced composition braces')
     return pairs
 
-def parse(s):
+def parse(s,*,audit=False):
     """Parse only the generated format; edit offsets are exclusively ViewInfo.Pos."""
     pairs=_brace_pairs(s);nodes={};scopes=collections.defaultdict(list)
     def section(start,end,indent,key):
@@ -61,16 +62,34 @@ def parse(s):
             ps=list(pm.finditer(s,start,end))
             if len(ps)!=1:raise ValueError('Expected one view position '+n)
             pos=ps[0];links=[];outs=[]
+            metadata={"input_links": [], "proxy_inputs": [], "values": {}, "layer_pins": [], "folder_label": None} if audit else None
             ins=section(start,end,inner,'Inputs')
             if ins:
-                ip=re.compile(r'^'+re.escape(inner+'\t')+r'(?:([A-Za-z_]\w*)|\["([^"]+)"\])\s*=\s*(?:Input|InstanceInput)\s*\{',re.M)
+                ip=re.compile(r'^'+re.escape(inner+'\t')+r'(?:([A-Za-z_]\w*)|\["([^"]+)"\])\s*=\s*(Input|InstanceInput)\s*\{',re.M)
                 for im in ip.finditer(s,ins[0]+1,ins[1]):
                     ia=im.end()-1;ib=pairs[ia]
-                    for so in SOURCE.findall(s,ia,ib):
-                        links.append((so,im.group(1) or im.group(2)))
+                    pin=im.group(1) or im.group(2)
+                    incoming=[(so,pin) for so in SOURCE.findall(s,ia,ib)]
+                    links.extend(incoming)
+                    if metadata is not None:
+                        metadata["input_links" if im.group(3)=="Input" else "proxy_inputs"].extend(incoming)
+                        if reg=="MultiMerge":
+                            if re.fullmatch(r"Layer\d+\.Foreground",pin):
+                                metadata["layer_pins"].append(pin)
+                            if re.fullmatch(r"Layer(?:Order|(?:Name|Enabled)\d+)",pin):
+                                metadata["values"][pin]=s[ia+1:ib] if pin not in metadata["values"] else ""
             os=section(start,end,inner,'Outputs')
             if os:outs=SOURCE.findall(s,os[0],os[1])
-            node=Node(n,reg,parent,(float(pos.group(1)),float(pos.group(2))),(pos.start(1),pos.end(2)),outs,links)
+            if metadata is not None and reg=="GroupOperator":
+                uc=section(start,end,inner,"UserControls")
+                if uc:
+                    info=section(*uc,inner+"\t","PSD2FusionInfo")
+                    if info:
+                        label=re.search(r'LINKS_Name\s*=\s*("(?:\\.|[^"\\])*")',s[info[0]:info[1]])
+                        if label:
+                            try:metadata["folder_label"]=json.loads(label.group(1))
+                            except ValueError:pass
+            node=Node(n,reg,parent,(float(pos.group(1)),float(pos.group(2))),(pos.start(1),pos.end(2)),outs,links,metadata)
             nodes[n]=node;scopes[parent].append(n)
             sub=section(start,end,inner,'Tools')
             if sub:tool_table(sub,n,inner)
@@ -493,6 +512,14 @@ def _reduce_crossings(coords,edges,spine,labels):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description='PSD2Fusion layout-only arrangement')
-    p.add_argument('source');p.add_argument('-o','--output');a=p.parse_args(argv)
-    print(json.dumps(arrange_file(a.source,a.output),ensure_ascii=False));return 0
+    p.add_argument('source');p.add_argument('-o','--output')
+    p.add_argument('--plan',action='store_true',help='report a layout-only candidate without writing a composition')
+    a=p.parse_args(argv)
+    if a.plan:
+        if a.output is not None:p.error('--plan does not accept --output')
+        from .graph_plan import plan_text
+        try:receipt=plan_text(Path(a.source).read_bytes().decode('utf8'))
+        except (ValueError,OSError) as exc:p.error(str(exc))
+    else:receipt=arrange_file(a.source,a.output)
+    print(json.dumps(receipt,ensure_ascii=False));return 0
 if __name__=='__main__':raise SystemExit(main())
